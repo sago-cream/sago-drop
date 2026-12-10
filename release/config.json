@@ -1,0 +1,14 @@
+{
+  "assets": [
+    "Sago-Drop-{version}.zip",
+    "sago-drop.rb",
+    "SHA256SUMS"
+  ],
+  "archive": "dist/Sago-Drop-{version}.zip",
+  "cask": "dist/sago-drop.rb",
+  "app": "Sago Drop.app",
+  "package": [
+    "scripts/package-app",
+    "{version}"
+  ]
+}

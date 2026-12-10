@@ -183,3 +183,7 @@ current GitHub CLI login. If only the tap update needs to be retried, run
 ## License
 
 [MIT](LICENSE)
+
+## Releases
+
+See [verified candidate workflow](release/README.md).
