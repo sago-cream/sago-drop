@@ -38,7 +38,11 @@ def digest(path):
 def credentials():
     team = os.environ["APPLE_NOTARY_TEAM_ID"]
     require(re.fullmatch(r"[A-Z0-9]+", team), "Invalid Apple team")
-    auth = ["--apple-id", os.environ["APPLE_NOTARY_APPLE_ID"], "--team-id", team, "--password", os.environ["APPLE_NOTARY_PASSWORD"]]
+    if key := os.environ.get("APPLE_NOTARY_KEY_PATH"):
+        require(Path(key).is_file(), "Missing notarization API key file")
+        auth = ["--key", key, "--key-id", os.environ.get("APPLE_NOTARY_KEY_ID", ""), "--issuer", os.environ.get("APPLE_NOTARY_ISSUER_ID", "")]
+    else:
+        auth = ["--apple-id", os.environ.get("APPLE_NOTARY_APPLE_ID", ""), "--team-id", team, "--password", os.environ.get("APPLE_NOTARY_PASSWORD", "")]
     require(all(auth[1::2]), "Missing Apple notarization credentials")
     return team, auth
 

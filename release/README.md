@@ -12,3 +12,5 @@ Configure `Production` for main only with any required reviewer. Configure the r
 If a release has been published, do not replace its assets; prepare a new version instead. Do not delete or move tags. A failed or expired candidate requires explicit recovery before preparing a replacement.
 
 Publication updates the shared Homebrew tap using the sealed cask asset. The prior local release scripts are emergency tooling only; normal releases must use the hosted verified-candidate workflow.
+
+For notarization, the verified candidate workflow accepts either the existing Apple ID/app-specific password or a team App Store Connect API key through release-environment secrets `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`, and `APPLE_NOTARY_PRIVATE_KEY` (the full p8). The key is written to a temporary protected file only during notarization and removed afterward.

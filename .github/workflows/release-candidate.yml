@@ -89,7 +89,21 @@ jobs:
           APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
           APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
           APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
         run: |
+          set -euo pipefail
+          if [[ -n "$APPLE_NOTARY_PRIVATE_KEY" ]]; then
+            : "${APPLE_NOTARY_KEY_ID:?}" "${APPLE_NOTARY_ISSUER_ID:?}"
+            umask 077
+            export APPLE_NOTARY_KEY_PATH="$RUNNER_TEMP/notary-api.p8"
+            trap 'rm -f "$APPLE_NOTARY_KEY_PATH"' EXIT
+            printf '%s' "$APPLE_NOTARY_PRIVATE_KEY" > "$APPLE_NOTARY_KEY_PATH"
+            unset APPLE_NOTARY_PRIVATE_KEY
+          elif [[ -n "$APPLE_NOTARY_KEY_ID$APPLE_NOTARY_ISSUER_ID" ]]; then
+            echo 'Incomplete notarization API key configuration' >&2; exit 1
+          fi
           args=()
           if [[ -n "$RESUME_RUN_ID" ]]; then args+=(--resume); fi
           python3 scripts/desktop-notary.py "$RELEASE_TAG" "$RUNNER_TEMP/pending" "$RUNNER_TEMP/final" "${args[@]}"

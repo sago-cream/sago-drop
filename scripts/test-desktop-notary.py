@@ -30,5 +30,16 @@ class NotaryStateTests(unittest.TestCase):
                 mod.validate_state(root, "v1.2.3", source)
 
 
+class NotaryCredentialsTests(unittest.TestCase):
+    def test_api_and_password_credentials(self):
+        with tempfile.TemporaryDirectory() as t:
+            key = Path(t) / "test.p8"
+            key.write_text("fixture")
+            with patch.dict(os.environ, {"APPLE_NOTARY_TEAM_ID": "TEAM123", "APPLE_NOTARY_KEY_PATH": str(key), "APPLE_NOTARY_KEY_ID": "KEY", "APPLE_NOTARY_ISSUER_ID": "ISSUER"}, clear=True):
+                self.assertEqual(mod.credentials(), ("TEAM123", ["--key", str(key), "--key-id", "KEY", "--issuer", "ISSUER"]))
+            with patch.dict(os.environ, {"APPLE_NOTARY_TEAM_ID": "TEAM123", "APPLE_NOTARY_APPLE_ID": "fixture", "APPLE_NOTARY_PASSWORD": "fixture"}, clear=True):
+                self.assertEqual(mod.credentials()[1][0], "--apple-id")
+
+
 if __name__ == "__main__":
     unittest.main()
