@@ -38,6 +38,19 @@ jobs:
           run-id: ${{ inputs.candidate_run }}
           github-token: ${{ github.token }}
           path: candidate
+      - name: Verify Homebrew tap access
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$TAP_DEPLOY_KEY" ]] || { echo 'Configure HOMEBREW_TAP_DEPLOY_KEY for tap distribution.'; exit 1; }
+          umask 077
+          printf '%s\n' "$TAP_DEPLOY_KEY" > "$RUNNER_TEMP/tap-key"
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/tap-known-hosts"
+          ssh_command="ssh -i $RUNNER_TEMP/tap-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/tap-known-hosts"
+          GIT_SSH_COMMAND="$ssh_command" git clone --depth 1 git@github.com:sago-cream/homebrew-tap.git "$RUNNER_TEMP/tap"
+          git -C "$RUNNER_TEMP/tap" config core.sshCommand "$ssh_command"
+          git -C "$RUNNER_TEMP/tap" push --dry-run origin HEAD:main
       - id: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,18 +59,17 @@ jobs:
         run: python3 scripts/release-control.py publish "$RUN_ID" "$ATTEMPT" candidate
       - name: Update Homebrew tap from the sealed cask
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ steps.publish.outputs.tag }}
         run: |
           set -euo pipefail
-          [[ -n "$GH_TOKEN" ]] || { echo 'Configure HOMEBREW_TAP_TOKEN for tap distribution.'; exit 1; }
-          gh auth setup-git
-          git clone --depth 1 https://github.com/sago-cream/homebrew-tap.git "$RUNNER_TEMP/tap"
           cp "candidate/sago-drop.rb" "$RUNNER_TEMP/tap/Casks/sago-drop.rb"
           git -C "$RUNNER_TEMP/tap" config user.name 'github-actions[bot]'
           git -C "$RUNNER_TEMP/tap" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C "$RUNNER_TEMP/tap" add "Casks/sago-drop.rb"
           if ! git -C "$RUNNER_TEMP/tap" diff --cached --quiet; then
             git -C "$RUNNER_TEMP/tap" commit -m "chore(release): update sago-drop to $TAG"
-            git -C "$RUNNER_TEMP/tap" push origin HEAD
+            git -C "$RUNNER_TEMP/tap" push origin HEAD:main
           fi
+      - name: Remove tap credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tap-key" "$RUNNER_TEMP/tap-known-hosts"
