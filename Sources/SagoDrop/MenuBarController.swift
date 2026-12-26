@@ -258,7 +258,7 @@ final class MenuBarController: NSObject, ObservableObject {
             menu.addItem(.separator())
             let recentItem = NSMenuItem(title: "Recent Uploads", action: nil, keyEquivalent: "")
             let recentMenu = NSMenu(title: "Recent Uploads")
-            for result in model.recent.prefix(5) {
+            for result in model.recent {
                 let title = URL(string: result.url)?.lastPathComponent.removingPercentEncoding ?? result.url
                 let item = actionItem(title, action: #selector(copyRecentLink))
                 item.representedObject = result.url
