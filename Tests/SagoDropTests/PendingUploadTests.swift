@@ -70,3 +70,22 @@ import Testing
     #expect(!PublicUploadDisclosure.isAccepted(in: defaults))
     #expect(try store.all().map(\.id) == [job.id])
 }
+
+@Test func malformedManifestDoesNotBlockValidPendingUploads() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let damaged = store.directory.appending(path: "damaged")
+    try FileManager.default.createDirectory(at: damaged, withIntermediateDirectories: true)
+    let manifest = damaged.appending(path: "job.json")
+    let truncated = Data("{".utf8)
+    try truncated.write(to: manifest)
+    let source = root.appending(path: "valid.png")
+    try Data("valid".utf8).write(to: source)
+    let job = try store.stage(source, filename: "valid.png", baseURL: URL(string: "https://media.example.test")!)
+
+    #expect(try store.all().map(\.id) == [job.id])
+    try store.remove(job)
+    #expect(throws: DecodingError.self) { try store.all() }
+    #expect(try Data(contentsOf: manifest) == truncated)
+}
