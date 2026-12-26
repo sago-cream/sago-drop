@@ -46,7 +46,15 @@ struct PendingUploadStore: Sendable {
         }
     }
 
+    func hasUploads() throws -> Bool {
+        try !readUploads(checkingPresence: true).isEmpty
+    }
+
     func all() throws -> [PendingUpload] {
+        try readUploads(checkingPresence: false).sorted { $0.createdAt < $1.createdAt }
+    }
+
+    private func readUploads(checkingPresence: Bool) throws -> [PendingUpload] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         let folders = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         var uploads: [PendingUpload] = []
@@ -55,6 +63,8 @@ struct PendingUploadStore: Sendable {
             let manifest = folder.appending(path: "job.json")
             guard FileManager.default.fileExists(atPath: manifest.path) else { continue }
             let data = try Data(contentsOf: manifest)
+            // A later read error would prevent retrying the queue, even after a valid job.
+            if checkingPresence && !uploads.isEmpty { continue }
             do {
                 uploads.append(try JSONDecoder().decode(PendingUpload.self, from: data))
             } catch let error as DecodingError {
@@ -62,7 +72,7 @@ struct PendingUploadStore: Sendable {
             }
         }
         if uploads.isEmpty, let decodingError { throw decodingError }
-        return uploads.sorted { $0.createdAt < $1.createdAt }
+        return uploads
     }
 
     func remove(_ upload: PendingUpload) throws {

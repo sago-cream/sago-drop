@@ -98,3 +98,26 @@ import Testing
     }
     #expect(model.recent.map(\.url) == ["f", "e", "e", "d", "c"])
 }
+
+@Test func pendingMenuMatchesRestoreAcrossDamagedAndUnreadableJobs() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    #expect(try !store.hasUploads())
+    let damaged = store.directory.appending(path: "partial")
+    try FileManager.default.createDirectory(at: damaged, withIntermediateDirectories: true)
+    #expect(try !store.hasUploads())
+    let manifest = damaged.appending(path: "job.json")
+    try Data("{".utf8).write(to: manifest)
+    #expect(throws: DecodingError.self) { try store.hasUploads() }
+
+    let source = root.appending(path: "valid.png")
+    try Data("valid".utf8).write(to: source)
+    let job = try store.stage(source, filename: "valid.png", baseURL: URL(string: "https://media.example.test")!)
+    #expect(try store.hasUploads())
+    #expect(try store.all().map(\.id) == [job.id])
+    try FileManager.default.removeItem(at: manifest)
+    try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+    #expect(throws: CocoaError.self) { try store.hasUploads() }
+    #expect(throws: CocoaError.self) { try store.all() }
+}
