@@ -13,7 +13,7 @@ struct MenuMockup {
         let arguments = Array(CommandLine.arguments.dropFirst())
         guard arguments.count == 2,
               let state = MockupState(rawValue: arguments[0]) else {
-            fputs("Usage: MenuMockup <before|after|update-before|update-after|onboarding|menu> <output.png>\n", stderr)
+            fputs("Usage: MenuMockup <before|after|update-before|update-after|onboarding|menu|update-required|pending> <output.png>\n", stderr)
             exit(2)
         }
 
@@ -39,9 +39,6 @@ private enum MockupState: String {
 
     var usesSmartSharing: Bool {
         self != .before && self != .onboarding
-    }
-    var showsAutoUpdate: Bool {
-        self == .updateAfter || self == .menu || self == .pending
     }
     var canvasSize: CGSize {
         self == .onboarding
@@ -113,9 +110,7 @@ private struct MenuMockupView: View {
                 MenuRow("Discord Upload Limit", shortcut: "›")
                 MenuRow("Connect to GitHub…")
                 MenuRow("✓  Open at Login")
-                if state.showsAutoUpdate {
-                    MenuRow("Check for Updates…")
-                }
+                MenuRow("Check for Updates…")
                 MenuSeparator()
                 MenuRow("Quit")
             } else {
@@ -136,7 +131,7 @@ private struct MenuMockupView: View {
                 MenuRow("Sign In")
                 MenuSeparator()
                 MenuRow("Open at Login")
-                if state.showsAutoUpdate {
+                if state == .updateAfter {
                     MenuRow("Update Available")
                 }
                 MenuRow("How Sago Drop Works…")
