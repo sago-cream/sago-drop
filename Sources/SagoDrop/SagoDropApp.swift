@@ -102,7 +102,14 @@ final class UploadModel {
     var onSmokeTestComplete: ((Bool) -> Void)?
 #endif
     private let api = MediaAPI()
-    private let pendingUploads = PendingUploadStore()
+    private let pendingUploads: PendingUploadStore
+    private let disclosureDefaults: UserDefaults
+
+    init(pendingUploads: PendingUploadStore = PendingUploadStore(), disclosureDefaults: UserDefaults = .standard) {
+        self.pendingUploads = pendingUploads
+        self.disclosureDefaults = disclosureDefaults
+    }
+
     var hasPendingUploads: Bool { ((try? pendingUploads.all()) ?? []).isEmpty == false }
     var onUpdateRequired: (() -> Void)?
     private let supportedExtensions = Set(["gif", "jpeg", "jpg", "mov", "mp4", "png", "webp"])
@@ -327,6 +334,7 @@ final class UploadModel {
         do { pending = try pendingUploads.all() }
         catch { reportAttention("Couldn’t restore pending uploads"); return }
         guard !pending.isEmpty else { return }
+        guard confirmPublicUpload(fileCount: pending.count) else { return }
         isUploading = true
         onMenuBarStateChange?(.uploading)
         Task {
@@ -365,9 +373,13 @@ final class UploadModel {
     }
 
     private func confirmPublicUpload(fileCount: Int) -> Bool {
-        guard isSignedIn, !PublicUploadDisclosure.isAccepted() else { return true }
+#if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if environment["SAGO_MEDIA_SMOKE_PENDING"] != nil && environment["SAGO_MEDIA_SMOKE_TOKEN"] != nil { return true }
+#endif
+        guard !PublicUploadDisclosure.isAccepted(in: disclosureDefaults) else { return true }
         guard onPublicUploadDisclosure?(fileCount) == true else { return false }
-        PublicUploadDisclosure.accept()
+        PublicUploadDisclosure.accept(in: disclosureDefaults)
         return true
     }
 

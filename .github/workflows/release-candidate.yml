@@ -47,7 +47,7 @@ jobs:
           PY
       - uses: oven-sh/setup-bun@v2
       - run: swift test
-      - run: scripts/smoke-upload-progress
+      - run: scripts/smoke-upload-progress --long
       - run: python3 scripts/test-release-control.py
       - run: python3 scripts/test-desktop-notary.py
       - name: Import temporary Developer ID signing material
