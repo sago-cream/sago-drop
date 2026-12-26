@@ -110,7 +110,7 @@ final class UploadModel {
         self.disclosureDefaults = disclosureDefaults
     }
 
-    var hasPendingUploads: Bool { ((try? pendingUploads.all()) ?? []).isEmpty == false }
+    var hasPendingUploads: Bool { (try? pendingUploads.hasUploads()) == true }
     var onUpdateRequired: (() -> Void)?
     private let supportedExtensions = Set(["gif", "jpeg", "jpg", "mov", "mp4", "png", "webp"])
     private var processingStartedAt: Date?
