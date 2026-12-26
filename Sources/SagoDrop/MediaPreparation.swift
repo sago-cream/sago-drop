@@ -142,7 +142,7 @@ enum MediaPreparation {
     }
 
     static func cleanUpDiscordCache(olderThan age: TimeInterval = 24 * 60 * 60) {
-        guard let cacheDirectory = try? discordCacheDirectory(create: false),
+        guard let cacheDirectory = try? discordCacheDirectory(),
               let contents = try? FileManager.default.contentsOfDirectory(
                 at: cacheDirectory,
                 includingPropertiesForKeys: [.contentModificationDateKey],
@@ -159,7 +159,7 @@ enum MediaPreparation {
     }
 
     private static func cachedDiscordOutputURL(for sourceURL: URL) throws -> URL {
-        let directory = try discordCacheDirectory(create: true)
+        let directory = try discordCacheDirectory()
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let filename = sourceURL.deletingPathExtension().lastPathComponent + ".mp4"
@@ -187,17 +187,13 @@ enum MediaPreparation {
         return true
     }
 
-    private static func discordCacheDirectory(create: Bool) throws -> URL {
+    private static func discordCacheDirectory() throws -> URL {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
             throw MediaError.message("Could not open the app cache")
         }
-        let directory = caches
+        return caches
             .appending(path: "dev.hsichen.SagoDrop", directoryHint: .isDirectory)
             .appending(path: "Discord", directoryHint: .isDirectory)
-        if create {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        return directory
     }
 
     private static func fileSize(of url: URL) throws -> Int64 {

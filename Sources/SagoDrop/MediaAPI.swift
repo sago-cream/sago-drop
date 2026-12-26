@@ -69,7 +69,6 @@ struct MediaAPI {
         guard let token = try uploadToken() else { throw MediaError.message("Connect to GitHub to finish your upload") }
         let statusURL = endpoint("v1/upload-jobs/\(pending.id)")
         let deadline = Date().addingTimeInterval(20 * 60)
-        var lastError: Error?
         var isFinishing = false
         var transientFailures = 0
         while Date() < deadline {
@@ -112,16 +111,12 @@ struct MediaAPI {
                 case "receiving", "queued", "processing": break
                 default: throw MediaError.message("Sago Media returned an unknown upload status")
                 }
-                lastError = nil
                 transientFailures = 0
-            } catch let error as URLError {
-                lastError = error
+            } catch is URLError {
                 transientFailures += 1
-                if transientFailures >= 5 {
-                    throw MediaError.message("Your upload is saved for retry. Choose Retry Pending Uploads when the connection is available.")
-                }
+                if transientFailures >= 5 { break }
             }
-            try await Task.sleep(for: .seconds(lastError == nil ? 1 : 3))
+            try await Task.sleep(for: .seconds(transientFailures == 0 ? 1 : 3))
         }
         throw MediaError.message("Your upload is saved for retry. Choose Retry Pending Uploads when the connection is available.")
     }
