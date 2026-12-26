@@ -44,13 +44,10 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-struct UploadResult: Identifiable, Decodable {
-    let id = UUID()
+struct UploadResult: Decodable {
     let url: String
     let markdown: String
     let previewUrl: String?
-
-    enum CodingKeys: String, CodingKey { case url, markdown, previewUrl }
 }
 
 struct StatusNotice: Equatable {
@@ -88,7 +85,6 @@ final class UploadModel {
     private static let discordUploadLimitKey = "discordUploadLimit"
 
     var isUploading = false
-    var message = ""
     var recent: [UploadResult] = []
     var onMenuBarStateChange: ((MenuBarState) -> Void)?
     var onStatus: ((StatusNotice) -> Void)?
@@ -177,9 +173,6 @@ final class UploadModel {
 #if DEBUG
         bypassDiscordRouting = ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] != nil
 #endif
-        message = bypassDiscordRouting || urls.count > 1
-            ? (urls.count == 1 ? "Uploading \(urls[0].lastPathComponent)…" : "Uploading \(urls.count) files…")
-            : "Checking \(urls[0].lastPathComponent)…"
         Task {
             if !bypassDiscordRouting, urls.count > 1,
                !confirmPublicUpload(fileCount: urls.count) {
@@ -190,7 +183,6 @@ final class UploadModel {
                 let sourceURL = urls[0]
                 MediaPreparation.cleanUpDiscordCache()
                 if MediaPreparation.isVideo(sourceURL) {
-                    message = "Preparing \(sourceURL.lastPathComponent) for Discord…"
                     onMenuBarStateChange?(.converting)
                 }
                 if let prepared = try? await MediaPreparation.prepareForDiscord(
@@ -205,18 +197,12 @@ final class UploadModel {
                             : "Copied \(sourceURL.lastPathComponent) for Discord"
                         report(status)
                         onMenuBarStateChange?(.success)
-#if DEBUG
-                        onSmokeTestComplete?(true)
-#endif
                         return
                     } catch {
                         isUploading = false
                         reportAttention(error.localizedDescription)
                         onMenuBarStateChange?(.failure)
                         NSSound.beep()
-#if DEBUG
-                        onSmokeTestComplete?(false)
-#endif
                         return
                     }
                 }
@@ -224,31 +210,23 @@ final class UploadModel {
                     cancelUpload()
                     return
                 }
-                message = "Uploading \(sourceURL.lastPathComponent) as a link…"
             }
 
-            var failed = false
             var needsUpdate = false
-            var completionStatus = message
+            var completionStatus: String?
             var failureStatus: String?
             for url in urls {
                 do {
                     let isVideo = MediaPreparation.isVideo(url)
-                    message = isVideo ? "Preparing \(url.lastPathComponent)…" : "Uploading \(url.lastPathComponent)…"
                     onMenuBarStateChange?(isVideo ? .converting : .uploading)
                     let prepared = try await MediaPreparation.prepare(url)
                     defer { prepared.cleanUp() }
-                    if prepared.isTemporary { message = "Uploading converted MP4…" }
                     onMenuBarStateChange?(.uploading)
                     processingStartedAt = nil
                     onUploadProgressChange?(.transferring(0))
                     let pending = try pendingUploads.stage(prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL)
                     let result = try await finishPending(pending) { [weak self] progress in
                         guard let self else { return }
-                        let percentage = Int((progress * 100).rounded())
-                        message = progress < 1
-                            ? "Uploading \(url.lastPathComponent)… \(percentage)%"
-                            : "Finishing \(url.lastPathComponent)…"
                         if progress < 1 {
                             onUploadProgressChange?(.transferring(progress))
                         } else {
@@ -274,16 +252,13 @@ final class UploadModel {
                     smokeLog("clipboard=\(NSPasteboard.general.string(forType: .string) ?? "")")
 #endif
                     completionStatus = "Copied \(url.lastPathComponent)"
-                    message = completionStatus
                 } catch {
-                    failed = true
                     processingStartedAt = nil
                     onUploadProgressChange?(nil)
 #if DEBUG
                     smokeLog("upload-error=\(String(reflecting: error))")
 #endif
                     failureStatus = error.localizedDescription
-                    message = error.localizedDescription
                     if case MediaError.updateRequired = error { needsUpdate = true }
                     NSSound.beep()
                 }
@@ -292,12 +267,12 @@ final class UploadModel {
             if needsUpdate { onUpdateRequired?() }
             else if let failureStatus {
                 reportAttention(failureStatus)
-            } else {
+            } else if let completionStatus {
                 report(completionStatus)
             }
-            onMenuBarStateChange?(failed ? .failure : .success)
+            onMenuBarStateChange?(failureStatus != nil ? .failure : .success)
 #if DEBUG
-            onSmokeTestComplete?(!failed)
+            onSmokeTestComplete?(failureStatus == nil)
 #endif
         }
     }
@@ -305,13 +280,11 @@ final class UploadModel {
     func login() {
         guard !isUploading else { return }
         isUploading = true
-        message = "Starting secure login…"
         Task {
             do {
                 let device = try await api.startLogin()
-                message = "Approve code \(device.userCode) in your browser"
                 NSWorkspace.shared.open(device.verificationUri)
-                reportAttention(message)
+                reportAttention("Approve code \(device.userCode) in your browser")
                 _ = try await api.waitForApproval(device)
                 report("Signed in")
             } catch {
@@ -334,12 +307,10 @@ final class UploadModel {
     }
 
     func report(_ status: String) {
-        message = status
         onStatus?(.completion(status))
     }
 
     func reportAttention(_ status: String) {
-        message = status
         onStatus?(.attention(status))
     }
 
@@ -370,7 +341,6 @@ final class UploadModel {
             var failed = false
             for upload in pending {
                 do {
-                    message = "Finishing \(upload.filename)…"
                     onUploadProgressChange?(.processing)
                     let result = try await finishPending(upload) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
                     guard copy(result.url) else { throw MediaError.message("Couldn’t copy the link. Choose Retry Pending Uploads.") }
@@ -415,7 +385,6 @@ final class UploadModel {
 
     private func cancelUpload() {
         isUploading = false
-        message = "Sharing cancelled"
         onMenuBarStateChange?(.idle)
     }
 }
