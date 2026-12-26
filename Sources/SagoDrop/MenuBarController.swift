@@ -63,7 +63,6 @@ final class MenuBarController: NSObject, ObservableObject {
     private var uploadPercentage: Int?
     private var isFinishingUpload = false
     private var statusAlert: NSAlert?
-    private var statusAlertCanBeSuppressed = false
 
     init(model: UploadModel) {
         self.model = model
@@ -333,7 +332,6 @@ final class MenuBarController: NSObject, ObservableObject {
         if let statusAlert {
             statusAlert.informativeText = notice.text
             statusAlert.showsSuppressionButton = notice.canBeSuppressed
-            statusAlertCanBeSuppressed = notice.canBeSuppressed
             return
         }
 
@@ -355,16 +353,14 @@ final class MenuBarController: NSObject, ObservableObject {
                 alert.suppressionButton?.title = "Don't show completion messages again"
             }
             statusAlert = alert
-            statusAlertCanBeSuppressed = notice.canBeSuppressed
 
             NSApplication.shared.activate(ignoringOtherApps: true)
             alert.runModal()
 
-            if statusAlertCanBeSuppressed, alert.suppressionButton?.state == .on {
+            if alert.showsSuppressionButton, alert.suppressionButton?.state == .on {
                 UserDefaults.standard.set(true, forKey: Self.suppressStatusDialogsKey)
             }
             statusAlert = nil
-            statusAlertCanBeSuppressed = false
         }
     }
 

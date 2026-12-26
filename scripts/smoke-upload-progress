@@ -2,15 +2,14 @@
 
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const directory = await mkdtemp(join(tmpdir(), "sago-drop-jobs-smoke-"));
 const jobs = new Map();
 const uploads = new Map();
-let prematureSuccess = false;
-let slowStatusRequests = false;
+const restartAccepted = Promise.withResolvers();
 
 const server = Bun.serve({
   hostname: "127.0.0.1", port: 0, idleTimeout: 30,
@@ -19,19 +18,20 @@ const server = Bun.serve({
     if (path.startsWith("/files/")) {
       const filename = decodeURIComponent(path.slice("/files/".length));
       const job = [...jobs.values()].find(job => job.filename === filename);
-      return new Response(null, { status: job && Date.now() >= job.publicAt ? 200 : 404 });
+      if (!job || request.method !== "HEAD" || !job.ready) return new Response(null, { status: 404 });
+      // The first link check must fail even on a slow runner.
+      job.public = ++job.checks > 1;
+      return new Response(null, { status: job.public ? 200 : 404 });
     }
     const id = path.split("/").at(-1);
     if (request.method === "GET") {
-      const started = Date.now();
       const job = jobs.get(id);
       if (!job) return new Response("Not found", { status: 404 });
-      const ready = Date.now() >= job.readyAt;
-      const status = ready ? (job.filename.includes("fail") ? "failed" : "ready") : "processing";
+      // Require multiple short requests even when the runner stalls between polls.
+      job.ready = ++job.polls >= 3 && Date.now() >= job.readyAt;
+      const status = job.ready ? (job.filename.includes("fail") ? "failed" : "ready") : "processing";
       const url = `${server.url}files/${encodeURIComponent(job.filename)}`;
-      const result = Response.json({ id, status, result: status === "ready" ? { url, markdown: url, previewUrl: null } : undefined, error: status === "failed" ? "Mock processing failed" : undefined });
-      if (Date.now() - started > 500) slowStatusRequests = true;
-      return result;
+      return Response.json({ id, status, result: status === "ready" ? { url, markdown: url, previewUrl: null } : undefined, error: status === "failed" ? "Mock processing failed" : undefined });
     }
     if (request.method !== "POST" || path !== "/v1/upload-jobs") return new Response(`Not found: ${request.method} ${path}`, { status: 404 });
     const filename = request.headers.get("x-media-filename");
@@ -46,8 +46,9 @@ const server = Bun.serve({
       await Bun.sleep(20);
     }
     if (hasher.digest("hex") !== request.headers.get("x-media-sha256")) return new Response("Bad digest", { status: 422 });
-    const readyAt = Date.now() + (filename.includes("delayed") ? 130_000 : 1500);
-    jobs.set(key, { filename, readyAt, publicAt: readyAt + 500 });
+    const readyAt = filename === "delayed.png" ? Date.now() + 130_000 : 0;
+    jobs.set(key, { filename, readyAt, polls: 0, checks: 0 });
+    if (filename === "restart.png") restartAccepted.resolve();
     // Lose the acknowledgement after saving the file; the client must look up the same job.
     if (filename.includes("lost-ack")) return new Response("Temporary failure", { status: 503 });
     return Response.json({ id: key, status: "queued" }, { status: 202 });
@@ -71,11 +72,9 @@ async function scenario(name, filename, size, success, restart = false) {
   let { child, output } = await launch(file, pending);
   let watchdog = setTimeout(() => child.kill(), filename.includes("delayed") ? 155_000 : 25_000);
   if (restart) {
-    const deadline = Date.now() + 15_000;
-    while (![...jobs.values()].some(job => job.filename === filename)) {
-      if (Date.now() > deadline) throw new Error("Upload was not accepted before restart");
-      await Bun.sleep(50);
-    }
+    await Promise.race([restartAccepted.promise, child.exited.then(async code => {
+      throw new Error(`App exited ${code} before upload acceptance\n${await output}`);
+    })]);
     child.kill("SIGKILL"); await child.exited;
     const before = await output;
     if (before.includes("SMOKE state=success")) throw new Error("Premature checkmark before restart");
@@ -94,7 +93,7 @@ async function scenario(name, filename, size, success, restart = false) {
     const url = `${server.url}files/${encodeURIComponent(filename)}`;
     if (!log.includes(`SMOKE clipboard=${url}`) || log.indexOf("SMOKE clipboard=") > log.indexOf("SMOKE state=success")) throw new Error(`Checkmark appeared without the final clipboard URL\n${log}`);
     const job = [...jobs.values()].find(job => job.filename === filename);
-    if (Date.now() < job.publicAt) prematureSuccess = true;
+    if (!job?.public) throw new Error(`${name} completed without a successful public link check`);
   } else if (log.includes("SMOKE state=success")) throw new Error("Failed processing showed a checkmark");
   if (uploads.get(filename) !== 1) throw new Error(`${name} uploaded ${uploads.get(filename)} times`);
   console.log(`PASS ${name} (${((Date.now() - startedAt) / 1000).toFixed(1)}s, one upload; checkmark follows clipboard and public availability)`);
@@ -106,6 +105,7 @@ try {
   await scenario("processing failure", "fail.png", 6 * 1024 * 1024, false);
   await scenario("lost acknowledgement recovery", "lost-ack.png", 64 * 1024, true);
   await scenario("app restart recovery", "restart.png", 64 * 1024, true, true);
-  await scenario("processing beyond the proxy timeout", "delayed.png", 64 * 1024, true);
-  if (prematureSuccess || slowStatusRequests) throw new Error("Completion or short-request contract violated");
+  if (Bun.argv.includes("--long")) {
+    await scenario("processing beyond the proxy timeout", "delayed.png", 64 * 1024, true);
+  }
 } finally { server.stop(true); await rm(directory, { recursive: true, force: true }); }

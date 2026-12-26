@@ -152,8 +152,10 @@ scripts/smoke-upload-progress
 
 The suite uses a throttled localhost server and debug-only credentials to test
 successful and failed uploads without reading Keychain or creating public media.
-It covers processing beyond two minutes, lost acknowledgements, app restart
-recovery, and completion only after the public link is available and copied.
+It covers repeated polling, lost acknowledgements, app restart recovery, and
+completion only after the public link is available and copied. Release candidates
+also run `scripts/smoke-upload-progress --long` to exercise a real 130-second
+processing delay beyond the proxy timeout.
 
 Generate matched menu screenshots for visual review:
 
