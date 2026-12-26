@@ -27,6 +27,12 @@ import Testing
         expectedSHA256: "abc123"
     )
 
+    let states: [AutoUpdateStatus] = [
+        .idle, .checking, .upToDate, .updateAvailable(candidate), .downloading(candidate), .installing(candidate)
+    ]
+    for state in states {
+        #expect(state.shouldShowInMenu)
+    }
     #expect(AutoUpdateStatus.idle.menuTitle == "Check for Updates…")
     #expect(AutoUpdateStatus.updateAvailable(candidate).menuTitle == "Update Available")
     #expect(!AutoUpdateStatus.downloading(candidate).canActivate)
