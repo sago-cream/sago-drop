@@ -89,3 +89,12 @@ import Testing
     #expect(throws: DecodingError.self) { try store.all() }
     #expect(try Data(contentsOf: manifest) == truncated)
 }
+
+@MainActor
+@Test func recentUploadsKeepTheFiveNewestLinksIncludingDuplicates() {
+    let model = UploadModel()
+    for link in ["a", "b", "c", "d", "e", "e", "f"] {
+        model.remember(UploadResult(url: link, markdown: link, previewUrl: nil))
+    }
+    #expect(model.recent.map(\.url) == ["f", "e", "e", "d", "c"])
+}

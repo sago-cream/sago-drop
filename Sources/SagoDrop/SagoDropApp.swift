@@ -85,7 +85,7 @@ final class UploadModel {
     private static let discordUploadLimitKey = "discordUploadLimit"
 
     var isUploading = false
-    var recent: [UploadResult] = []
+    private(set) var recent: [UploadResult] = []
     var onMenuBarStateChange: ((MenuBarState) -> Void)?
     var onStatus: ((StatusNotice) -> Void)?
     var onPublicUploadDisclosure: ((Int) -> Bool)?
@@ -247,7 +247,7 @@ final class UploadModel {
                     processingStartedAt = nil
                     guard copy(result.url) else { throw MediaError.message("Couldn’t copy the link. Choose Retry Pending Uploads.") }
                     try pendingUploads.remove(pending)
-                    recent.insert(result, at: 0)
+                    remember(result)
 #if DEBUG
                     smokeLog("clipboard=\(NSPasteboard.general.string(forType: .string) ?? "")")
 #endif
@@ -306,6 +306,11 @@ final class UploadModel {
         }
     }
 
+    func remember(_ result: UploadResult) {
+        recent.insert(result, at: 0)
+        if recent.count > 5 { recent.removeLast() }
+    }
+
     func report(_ status: String) {
         onStatus?(.completion(status))
     }
@@ -345,7 +350,7 @@ final class UploadModel {
                     let result = try await finishPending(upload) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
                     guard copy(result.url) else { throw MediaError.message("Couldn’t copy the link. Choose Retry Pending Uploads.") }
                     try pendingUploads.remove(upload)
-                    recent.insert(result, at: 0)
+                    remember(result)
                     report("Copied \(upload.filename)")
                 } catch {
                     failed = true
