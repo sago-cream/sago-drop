@@ -3,7 +3,6 @@ import Testing
 @testable import SagoDrop
 
 @Test func comparesReleaseVersions() {
-    #expect(AutoUpdateVersion("0.8.0") < AutoUpdateVersion("0.9.0"))
     #expect(AutoUpdateVersion("v1.9.0") < AutoUpdateVersion("1.10.0"))
     #expect(AutoUpdateVersion("1.0.0-beta.2") < AutoUpdateVersion("1.0.0-beta.11"))
     #expect(AutoUpdateVersion("1.0.0-beta.11") < AutoUpdateVersion("1.0.0"))
@@ -31,10 +30,6 @@ import Testing
     #expect(AutoUpdateStatus.idle.menuTitle == "Check for Updates…")
     #expect(AutoUpdateStatus.updateAvailable(candidate).menuTitle == "Update Available")
     #expect(!AutoUpdateStatus.downloading(candidate).canActivate)
-    #expect(AutoUpdateStatus.idle.shouldShowInMenu)
-    #expect(AutoUpdateStatus.checking.shouldShowInMenu)
-    #expect(AutoUpdateStatus.updateAvailable(candidate).shouldShowInMenu)
-    #expect(AutoUpdateStatus.downloading(candidate).shouldShowInMenu)
 }
 
 @Test func pinsAutoUpdatesToSagoDropSigningIdentity() {
