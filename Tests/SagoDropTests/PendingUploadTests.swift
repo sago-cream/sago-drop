@@ -90,6 +90,15 @@ import Testing
     #expect(try Data(contentsOf: manifest) == truncated)
 }
 
+@MainActor
+@Test func recentUploadsKeepTheFiveNewestLinksIncludingDuplicates() {
+    let model = UploadModel()
+    for link in ["a", "b", "c", "d", "e", "e", "f"] {
+        model.remember(UploadResult(url: link, markdown: link, previewUrl: nil))
+    }
+    #expect(model.recent.map(\.url) == ["f", "e", "e", "d", "c"])
+}
+
 @Test func pendingMenuMatchesRestoreAcrossDamagedAndUnreadableJobs() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
