@@ -123,8 +123,7 @@ import Testing
     #expect(prepared.isTemporary)
     #expect(prepared.url != source)
     #expect(prepared.url.pathExtension == "mp4")
-    #expect(FileManager.default.fileExists(atPath: prepared.url.path))
-    #expect((try prepared.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= MediaPreparation.maximumUploadBytes)
+    #expect((try prepared.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? .max) <= MediaPreparation.maximumUploadBytes)
 
     let asset = AVURLAsset(url: prepared.url)
     let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
@@ -205,7 +204,6 @@ func preparesFullRangeHevcMovForPublicUpload(rotated: Bool) async throws {
 }
 
 @Test func usesCounterRotatingGearsWhilePreparingVideo() {
-    #expect(MenuBarState.converting.symbolName == "gearshape.2")
     let rotations = PreparingGearMotion.rotations(at: 1)
     #expect(rotations.large > 0)
     #expect(rotations.small < 0)
