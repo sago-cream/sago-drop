@@ -42,3 +42,50 @@ import Testing
         #expect(!api.endpoint("v1/upload-jobs").hasDirectoryPath)
     }
 }
+
+@MainActor
+@Test func decliningPublicUploadOnRestoreLeavesTheQueueUntouched() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appending(path: suite)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appending(path: "private.png")
+    try Data("private".utf8).write(to: source)
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
+    let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    var prompts: [Int] = []
+    model.onPublicUploadDisclosure = { count in
+        prompts.append(count)
+        return false
+    }
+
+    model.resumePendingUploads()
+    model.resumePendingUploads()
+
+    #expect(prompts == [1, 1])
+    #expect(!model.isUploading)
+    #expect(!PublicUploadDisclosure.isAccepted(in: defaults))
+    #expect(try store.all().map(\.id) == [job.id])
+}
+
+@Test func malformedManifestDoesNotBlockValidPendingUploads() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let damaged = store.directory.appending(path: "damaged")
+    try FileManager.default.createDirectory(at: damaged, withIntermediateDirectories: true)
+    let manifest = damaged.appending(path: "job.json")
+    let truncated = Data("{".utf8)
+    try truncated.write(to: manifest)
+    let source = root.appending(path: "valid.png")
+    try Data("valid".utf8).write(to: source)
+    let job = try store.stage(source, filename: "valid.png", baseURL: URL(string: "https://media.example.test")!)
+
+    #expect(try store.all().map(\.id) == [job.id])
+    try store.remove(job)
+    #expect(throws: DecodingError.self) { try store.all() }
+    #expect(try Data(contentsOf: manifest) == truncated)
+}

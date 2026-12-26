@@ -48,12 +48,21 @@ struct PendingUploadStore: Sendable {
 
     func all() throws -> [PendingUpload] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .compactMap { folder in
-                let manifest = folder.appending(path: "job.json")
-                guard FileManager.default.fileExists(atPath: manifest.path) else { return nil }
-                return try JSONDecoder().decode(PendingUpload.self, from: Data(contentsOf: manifest))
-            }.sorted { $0.createdAt < $1.createdAt }
+        let folders = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        var uploads: [PendingUpload] = []
+        var decodingError: DecodingError?
+        for folder in folders {
+            let manifest = folder.appending(path: "job.json")
+            guard FileManager.default.fileExists(atPath: manifest.path) else { continue }
+            let data = try Data(contentsOf: manifest)
+            do {
+                uploads.append(try JSONDecoder().decode(PendingUpload.self, from: data))
+            } catch let error as DecodingError {
+                decodingError = error
+            }
+        }
+        if uploads.isEmpty, let decodingError { throw decodingError }
+        return uploads.sorted { $0.createdAt < $1.createdAt }
     }
 
     func remove(_ upload: PendingUpload) throws {
