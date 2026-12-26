@@ -204,6 +204,7 @@ func preparesFullRangeHevcMovForPublicUpload(rotated: Bool) async throws {
 }
 
 @Test func usesCounterRotatingGearsWhilePreparingVideo() {
+    #expect(MenuBarState.converting.symbolName == "gearshape.2")
     let rotations = PreparingGearMotion.rotations(at: 1)
     #expect(rotations.large > 0)
     #expect(rotations.small < 0)
