@@ -88,8 +88,11 @@ uploads remain available under **Recent Uploads**.
 
 Public uploads are saved as jobs before server processing begins. Sago Drop stays
 on **Finishing…** until the public link is available and copied. The checkmark
-means you can paste and send. Pending jobs resume when the app reopens; choose
-**Retry Pending Uploads** after a connection failure. Prepared files remain in
+means you can paste and send. Approved jobs resume when the app reopens.
+For pending files from earlier versions, select the files you want to share in
+**Review Pending Uploads**. Unchecked files stay paused across restarts, even
+if you share other files. Choose **Retry Pending Uploads** to review them
+again or retry an interrupted upload. Prepared files remain in
 Application Support until sharing succeeds or the server reports a final failure.
 
 Choose **Check for Updates…** in the menu at any time. When an update is available,

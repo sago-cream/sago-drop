@@ -1,13 +1,17 @@
 import CryptoKit
 import Foundation
 
-struct PendingUpload: Codable, Sendable {
+struct PendingUpload: Codable, Sendable, Equatable {
     let id: String
     let fileURL: URL
     let filename: String
     let sha256: String
     let baseURL: URL
     let createdAt: Date
+    // Missing on jobs written before consent was recorded per upload.
+    var publicUploadApproved: Bool?
+
+    fileprivate var choiceKey: String { "\(id):\(sha256)" }
 }
 
 struct PendingUploadStore: Sendable {
@@ -24,7 +28,7 @@ struct PendingUploadStore: Sendable {
             .appending(path: "Sago Drop/Pending Uploads", directoryHint: .isDirectory)
     }
 
-    func stage(_ source: URL, filename: String, baseURL: URL) throws -> PendingUpload {
+    func stage(_ source: URL, filename: String, baseURL: URL, publicUploadApproved: Bool? = nil) throws -> PendingUpload {
         let id = UUID().uuidString.lowercased()
         let folder = directory.appending(path: id, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -37,13 +41,35 @@ struct PendingUploadStore: Sendable {
             var hasher = SHA256()
             while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty { hasher.update(data: data) }
             let pending = PendingUpload(id: id, fileURL: fileURL, filename: filename,
-                sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined(), baseURL: baseURL, createdAt: Date())
+                sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined(), baseURL: baseURL, createdAt: Date(),
+                publicUploadApproved: publicUploadApproved)
             try JSONEncoder().encode(pending).write(to: folder.appending(path: "job.json"), options: .atomic)
             return pending
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
         }
+    }
+
+    private var choicesURL: URL { directory.appending(path: "recovery-choices.json") }
+
+    private func recoveryChoices() throws -> [String: Bool] {
+        guard FileManager.default.fileExists(atPath: choicesURL.path) else { return [:] }
+        let data = try Data(contentsOf: choicesURL)
+        // A damaged decision file grants no permissions. Review the jobs again.
+        return (try? JSONDecoder().decode([String: Bool].self, from: data)) ?? [:]
+    }
+
+    func recordChoices(_ selected: Set<String>, for reviewed: [PendingUpload]) throws {
+        let current = try all()
+        let byKey = Dictionary(uniqueKeysWithValues: current.map { ($0.choiceKey, $0) })
+        var choices = try recoveryChoices().filter { byKey[$0.key] != nil }
+        for job in reviewed {
+            guard byKey[job.choiceKey] == job else { throw MediaError.message("Pending uploads changed. Please retry.") }
+            choices[job.choiceKey] = selected.contains(job.id)
+        }
+        // Publish the whole decision before starting any network work.
+        try JSONEncoder().encode(choices).write(to: choicesURL, options: .atomic)
     }
 
     func hasUploads() throws -> Bool {
@@ -57,6 +83,7 @@ struct PendingUploadStore: Sendable {
     private func readUploads(checkingPresence: Bool) throws -> [PendingUpload] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         let folders = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let choices = checkingPresence ? [:] : try recoveryChoices()
         var uploads: [PendingUpload] = []
         var decodingError: DecodingError?
         for folder in folders {
@@ -66,7 +93,12 @@ struct PendingUploadStore: Sendable {
             // A later read error would prevent retrying the queue, even after a valid job.
             if checkingPresence && !uploads.isEmpty { continue }
             do {
-                uploads.append(try JSONDecoder().decode(PendingUpload.self, from: data))
+                var job = try JSONDecoder().decode(PendingUpload.self, from: data)
+                guard job.id == folder.lastPathComponent else {
+                    throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Upload ID differs from folder"))
+                }
+                if job.publicUploadApproved == nil { job.publicUploadApproved = choices[job.choiceKey] }
+                uploads.append(job)
             } catch let error as DecodingError {
                 decodingError = error
             }

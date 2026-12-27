@@ -82,6 +82,9 @@ final class MenuBarController: NSObject, ObservableObject {
         model.onPublicUploadDisclosure = { [weak self] fileCount in
             self?.presentPublicUploadDisclosure(fileCount: fileCount) ?? false
         }
+        model.onReviewPendingUploads = { jobs in
+            PendingUploadReview.select(jobs)
+        }
         model.onUpdateRequired = { [weak self] in self?.presentUpdateRequired() }
         autoUpdateStore.onError = { [weak model] message in
             model?.reportAttention(message)
@@ -373,7 +376,7 @@ final class MenuBarController: NSObject, ObservableObject {
         }
     }
 
-    @objc private func retryPendingUploads() { model.resumePendingUploads() }
+    @objc private func retryPendingUploads() { model.resumePendingUploads(includeDeclined: true) }
 
     private func presentPublicUploadDisclosure(fileCount: Int) -> Bool {
         let alert = NSAlert()

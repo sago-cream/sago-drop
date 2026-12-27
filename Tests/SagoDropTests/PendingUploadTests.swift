@@ -57,13 +57,13 @@ import Testing
     let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
     let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
     var prompts: [Int] = []
-    model.onPublicUploadDisclosure = { count in
-        prompts.append(count)
-        return false
+    model.onReviewPendingUploads = { jobs in
+        prompts.append(jobs.count)
+        return []
     }
 
     model.resumePendingUploads()
-    model.resumePendingUploads()
+    model.resumePendingUploads(includeDeclined: true)
 
     #expect(prompts == [1, 1])
     #expect(!model.isUploading)
@@ -120,34 +120,6 @@ import Testing
     try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
     #expect(throws: CocoaError.self) { try store.hasUploads() }
     #expect(throws: CocoaError.self) { try store.all() }
-}
-
-@MainActor
-@Test func missingDisclosureHandlerLeavesRestoredJobPending() throws {
-    let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let root = FileManager.default.temporaryDirectory.appending(path: suite)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let source = root.appending(path: "private.png")
-    let bytes = Data("private".utf8)
-    try bytes.write(to: source)
-    let store = PendingUploadStore(directory: root.appending(path: "pending"))
-    let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
-    try FileManager.default.removeItem(at: source)
-
-    let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
-    var states: [MenuBarState] = []
-    model.onMenuBarStateChange = { states.append($0) }
-    model.resumePendingUploads()
-
-    #expect(states.isEmpty)
-    #expect(!model.isUploading)
-    #expect(!PublicUploadDisclosure.isAccepted(in: defaults))
-    let restored = try #require(store.all().first)
-    #expect(restored.id == job.id)
-    #expect(try Data(contentsOf: restored.fileURL) == bytes)
 }
 
 @MainActor
