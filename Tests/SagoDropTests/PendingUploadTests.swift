@@ -136,13 +136,14 @@ import Testing
     let data = try Data(contentsOf: manifest)
     try FileManager.default.removeItem(at: manifest)
 
-    #expect(!model.hasPendingUploads)
+    let cached = model.hasPendingUploads
+    #expect(!cached)
     try data.write(to: manifest, options: .atomic)
-    #expect(model.hasPendingUploads)
+    #expect(cached)
     try data.prefix(data.count / 2).write(to: manifest, options: .atomic)
-    #expect(!model.hasPendingUploads)
+    #expect(!cached)
     try data.write(to: manifest, options: .atomic)
-    #expect(model.hasPendingUploads)
+    #expect(cached)
     try store.remove(job)
-    #expect(!model.hasPendingUploads)
+    #expect(!cached)
 }
