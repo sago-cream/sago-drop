@@ -89,6 +89,7 @@ final class UploadModel {
     var onMenuBarStateChange: ((MenuBarState) -> Void)?
     var onStatus: ((StatusNotice) -> Void)?
     var onPublicUploadDisclosure: ((Int) -> Bool)?
+    var onReviewPendingUploads: (([PendingUpload]) -> Set<String>)?
     var isSignedIn: Bool { (try? Keychain.load()) != nil }
     var discordUploadLimit: DiscordUploadLimit {
         get {
@@ -101,11 +102,12 @@ final class UploadModel {
 #if DEBUG
     var onSmokeTestComplete: ((Bool) -> Void)?
 #endif
-    private let api = MediaAPI()
+    private let api: MediaAPI
     private let pendingUploads: PendingUploadStore
     private let disclosureDefaults: UserDefaults
 
-    init(pendingUploads: PendingUploadStore = PendingUploadStore(), disclosureDefaults: UserDefaults = .standard) {
+    init(pendingUploads: PendingUploadStore = PendingUploadStore(), disclosureDefaults: UserDefaults = .standard, api: MediaAPI = MediaAPI()) {
+        self.api = api
         self.pendingUploads = pendingUploads
         self.disclosureDefaults = disclosureDefaults
     }
@@ -224,7 +226,9 @@ final class UploadModel {
                     onMenuBarStateChange?(.uploading)
                     processingStartedAt = nil
                     onUploadProgressChange?(.transferring(0))
-                    let pending = try pendingUploads.stage(prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL)
+                    let pending = try pendingUploads.stage(
+                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true
+                    )
                     let result = try await finishPending(pending) { [weak self] progress in
                         guard let self else { return }
                         if progress < 1 {
@@ -333,18 +337,33 @@ final class UploadModel {
         }
     }
 
-    func resumePendingUploads() {
+    func resumePendingUploads(includeDeclined: Bool = false) {
         guard !isUploading else { return }
         let pending: [PendingUpload]
         do { pending = try pendingUploads.all() }
         catch { reportAttention("Couldn’t restore pending uploads"); return }
         guard !pending.isEmpty else { return }
-        guard confirmPublicUpload(fileCount: pending.count) else { return }
         isUploading = true
+        let review = pending.filter {
+            $0.publicUploadApproved == nil || (includeDeclined && $0.publicUploadApproved == false)
+        }
+        var approved = Set(pending.filter { $0.publicUploadApproved == true }.map(\.id))
+        if !review.isEmpty, let onReviewPendingUploads {
+            let selected = onReviewPendingUploads(review)
+            do {
+                try pendingUploads.recordChoices(selected, for: review)
+                approved.formUnion(review.map(\.id).filter(selected.contains))
+            } catch {
+                isUploading = false
+                reportAttention("Couldn’t save pending upload choices. Choose Retry Pending Uploads.")
+                return
+            }
+        }
+        guard !approved.isEmpty else { isUploading = false; return }
         onMenuBarStateChange?(.uploading)
         Task {
             var failed = false
-            for upload in pending {
+            for upload in pending where approved.contains(upload.id) {
                 do {
                     onUploadProgressChange?(.processing)
                     let result = try await finishPending(upload) { [weak self] _ in self?.onUploadProgressChange?(.processing) }

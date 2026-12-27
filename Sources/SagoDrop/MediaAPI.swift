@@ -28,8 +28,11 @@ enum MediaError: LocalizedError {
 struct MediaAPI {
     let baseURL: URL
     private let session: URLSession
+    private let uploadToken: @Sendable () throws -> String?
 
-    init(baseURL: URL = URL(string: ProcessInfo.processInfo.environment["MEDIA_URL"] ?? "https://media.sagocream.com")!, session: URLSession = .shared) {
+    init(baseURL: URL = URL(string: ProcessInfo.processInfo.environment["MEDIA_URL"] ?? "https://media.sagocream.com")!,
+         session: URLSession = .shared, uploadToken: @escaping @Sendable () throws -> String? = MediaAPI.loadUploadToken) {
+        self.uploadToken = uploadToken
         self.baseURL = baseURL
         self.session = session
     }
@@ -121,7 +124,7 @@ struct MediaAPI {
         throw MediaError.message("Your upload is saved for retry. Choose Retry Pending Uploads when the connection is available.")
     }
 
-    private func uploadToken() throws -> String? {
+    private static func loadUploadToken() throws -> String? {
 #if DEBUG
         if let smokeToken = ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_TOKEN"] {
             return smokeToken

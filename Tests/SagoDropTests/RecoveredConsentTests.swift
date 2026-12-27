@@ -1,0 +1,139 @@
+import os
+import Foundation
+import Testing
+@testable import SagoDrop
+
+@MainActor
+@Test func unrelatedDisclosureCannotAuthorizeLegacyJobs() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appending(path: suite)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let source = root.appending(path: "private.png")
+    try Data("private".utf8).write(to: source)
+    let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
+
+    let first = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    first.onReviewPendingUploads = { _ in [] }
+    first.resumePendingUploads()
+    #expect(try store.all().first?.publicUploadApproved == false)
+    PublicUploadDisclosure.accept(in: defaults)
+
+    let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    relaunched.onReviewPendingUploads = { _ in Issue.record("Declined files must stay paused"); return [] }
+    relaunched.resumePendingUploads()
+    #expect(!relaunched.isUploading)
+    #expect(try store.all().map(\.id) == [job.id])
+}
+
+private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
+    static let requests = OSAllocatedUnfairLock(initialState: [String]())
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let lookup = request.httpMethod == "GET"
+        let id = lookup ? request.url?.lastPathComponent : request.value(forHTTPHeaderField: "Idempotency-Key")
+        Self.requests.withLock { $0.append("\(request.httpMethod ?? "?") \(id ?? "?")") }
+        // Force the upload path, then leave the job pending without touching the clipboard.
+        let response = HTTPURLResponse(url: request.url!, statusCode: lookup ? 404 : 403,
+                                       httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+@Test func recoverySendsOnlySelectedIDsAndRestoresChoicesAcrossRelaunch() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let source = root.appending(path: "same-name.png")
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [RecoveryTransport.self]
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let api = MediaAPI(baseURL: URL(string: "https://mock.invalid")!, session: session, uploadToken: { "fixture" })
+
+    func stage(_ contents: String) throws -> PendingUpload {
+        try Data(contents.utf8).write(to: source)
+        return try store.stage(source, filename: source.lastPathComponent, baseURL: api.baseURL)
+    }
+    let declined = try stage("private")
+    let selected = try stage("share")
+
+    func resume(review: @escaping ([PendingUpload]) -> Set<String>) async throws {
+        let model = UploadModel(pendingUploads: PendingUploadStore(directory: store.directory), api: api)
+        model.onReviewPendingUploads = review
+        RecoveryTransport.requests.withLock { $0.removeAll() }
+        model.resumePendingUploads()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.isUploading && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(!model.isUploading)
+        #expect(RecoveryTransport.requests.withLock { $0 } == ["GET \(selected.id)", "POST \(selected.id)"])
+    }
+
+    try await resume { jobs in
+        #expect(Set(jobs.map(\.id)) == [declined.id, selected.id])
+        return [selected.id]
+    }
+    let added = try stage("later")
+    try await resume { jobs in
+        #expect(jobs.map(\.id) == [added.id])
+        return []
+    }
+    try await resume { _ in
+        Issue.record("Saved decisions should not prompt again on launch")
+        return []
+    }
+    let jobs = try store.all()
+    #expect(Set(jobs.filter { $0.publicUploadApproved == false }.map(\.id)) == [declined.id, added.id])
+    #expect(jobs.filter { $0.publicUploadApproved == true }.map(\.id) == [selected.id])
+
+    try Data("{".utf8).write(to: store.directory.appending(path: "recovery-choices.json"), options: .atomic)
+    let restored = try store.all()
+    #expect(restored.count == 3)
+    #expect(restored.allSatisfy { $0.publicUploadApproved == nil })
+}
+
+@MainActor
+@Test func interruptedReviewDoesNotInheritGlobalConsent() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    PublicUploadDisclosure.accept(in: defaults)
+    let root = FileManager.default.temporaryDirectory.appending(path: suite)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let source = root.appending(path: "private.png")
+    try Data("private".utf8).write(to: source)
+    let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
+    let second = try store.stage(source, filename: "second.png", baseURL: URL(string: "https://media.example.test")!)
+    let manifest = second.fileURL.deletingLastPathComponent().appending(path: "job.json")
+    let original = try Data(contentsOf: manifest)
+    let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    model.onReviewPendingUploads = { _ in
+        // The job disappears while the dialog is open.
+        try? FileManager.default.removeItem(at: manifest)
+        return [job.id, second.id]
+    }
+    model.resumePendingUploads()
+    #expect(!model.isUploading)
+    #expect(!FileManager.default.fileExists(atPath: manifest.path))
+    #expect(try store.all().first?.publicUploadApproved == nil)
+
+    try original.write(to: manifest, options: .atomic)
+    let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    relaunched.resumePendingUploads()
+    #expect(!relaunched.isUploading)
+    #expect(try store.all().first?.publicUploadApproved == nil)
+}
