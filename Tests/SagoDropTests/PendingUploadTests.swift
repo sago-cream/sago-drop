@@ -57,13 +57,13 @@ import Testing
     let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
     let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
     var prompts: [Int] = []
-    model.onPublicUploadDisclosure = { count in
-        prompts.append(count)
-        return false
+    model.onReviewPendingUploads = { jobs in
+        prompts.append(jobs.count)
+        return []
     }
 
     model.resumePendingUploads()
-    model.resumePendingUploads()
+    model.resumePendingUploads(includeDeclined: true)
 
     #expect(prompts == [1, 1])
     #expect(!model.isUploading)
