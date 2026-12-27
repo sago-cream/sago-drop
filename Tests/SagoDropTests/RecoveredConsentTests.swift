@@ -68,7 +68,7 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     let declined = try stage("private")
     let selected = try stage("share")
 
-    func resume(review: @escaping ([PendingUpload]) -> Set<String>) async throws {
+    func resume(review: (([PendingUpload]) -> Set<String>)?) async throws {
         let model = UploadModel(pendingUploads: PendingUploadStore(directory: store.directory), api: api)
         model.onReviewPendingUploads = review
         RecoveryTransport.requests.withLock { $0.removeAll() }
@@ -86,6 +86,11 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
         return [selected.id]
     }
     let added = try stage("later")
+    try FileManager.default.removeItem(at: source)
+    try await resume(review: nil)
+    let unreviewed = try #require(store.all().first { $0.id == added.id })
+    #expect(unreviewed.publicUploadApproved == nil)
+    #expect(try Data(contentsOf: unreviewed.fileURL) == Data("later".utf8))
     try await resume { jobs in
         #expect(jobs.map(\.id) == [added.id])
         return []

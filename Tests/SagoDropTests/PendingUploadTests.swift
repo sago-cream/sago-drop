@@ -121,3 +121,28 @@ import Testing
     #expect(throws: CocoaError.self) { try store.hasUploads() }
     #expect(throws: CocoaError.self) { try store.all() }
 }
+
+@MainActor
+@Test func retryMenuTracksManifestPublicationRepairAndRemoval() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let model = UploadModel(pendingUploads: store)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let source = root.appending(path: "photo.png")
+    try Data("photo".utf8).write(to: source)
+    let job = try store.stage(source, filename: "photo.png", baseURL: URL(string: "https://media.example.test")!)
+    let manifest = job.fileURL.deletingLastPathComponent().appending(path: "job.json")
+    let data = try Data(contentsOf: manifest)
+    try FileManager.default.removeItem(at: manifest)
+
+    #expect(!model.hasPendingUploads)
+    try data.write(to: manifest, options: .atomic)
+    #expect(model.hasPendingUploads)
+    try data.prefix(data.count / 2).write(to: manifest, options: .atomic)
+    #expect(!model.hasPendingUploads)
+    try data.write(to: manifest, options: .atomic)
+    #expect(model.hasPendingUploads)
+    try store.remove(job)
+    #expect(!model.hasPendingUploads)
+}
