@@ -70,7 +70,7 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
 
     func resume(review: (([PendingUpload]) -> Set<String>)?) async throws {
         let model = UploadModel(pendingUploads: PendingUploadStore(directory: store.directory), api: api)
-        model.onReviewPendingUploads = review ?? { Set($0.map(\.id)) }
+        model.onReviewPendingUploads = review
         RecoveryTransport.requests.withLock { $0.removeAll() }
         model.resumePendingUploads()
         let deadline = ContinuousClock.now + .seconds(5)
