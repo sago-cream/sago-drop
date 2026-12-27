@@ -344,16 +344,15 @@ final class UploadModel {
         catch { reportAttention("Couldn’t restore pending uploads"); return }
         guard !pending.isEmpty else { return }
         isUploading = true
-        let review = pending.filter { $0.publicUploadApproved == nil || (includeDeclined && $0.publicUploadApproved == false) }
+        let review = pending.filter {
+            $0.publicUploadApproved == nil || (includeDeclined && $0.publicUploadApproved == false)
+        }
         var approved = Set(pending.filter { $0.publicUploadApproved == true }.map(\.id))
         if !review.isEmpty, let onReviewPendingUploads {
             let selected = onReviewPendingUploads(review)
             do {
-                for job in review {
-                    let allow = selected.contains(job.id)
-                    try pendingUploads.recordApproval(allow, for: job)
-                    if allow { approved.insert(job.id) }
-                }
+                try pendingUploads.recordChoices(selected, for: review)
+                approved.formUnion(review.map(\.id).filter(selected.contains))
             } catch {
                 isUploading = false
                 reportAttention("Couldn’t save pending upload choices. Choose Retry Pending Uploads.")

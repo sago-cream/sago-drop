@@ -97,6 +97,11 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     let jobs = try store.all()
     #expect(Set(jobs.filter { $0.publicUploadApproved == false }.map(\.id)) == [declined.id, added.id])
     #expect(jobs.filter { $0.publicUploadApproved == true }.map(\.id) == [selected.id])
+
+    try Data("{".utf8).write(to: store.directory.appending(path: "recovery-choices.json"), options: .atomic)
+    let restored = try store.all()
+    #expect(restored.count == 3)
+    #expect(restored.allSatisfy { $0.publicUploadApproved == nil })
 }
 
 @MainActor
@@ -112,17 +117,19 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     let source = root.appending(path: "private.png")
     try Data("private".utf8).write(to: source)
     let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
-    let manifest = job.fileURL.deletingLastPathComponent().appending(path: "job.json")
+    let second = try store.stage(source, filename: "second.png", baseURL: URL(string: "https://media.example.test")!)
+    let manifest = second.fileURL.deletingLastPathComponent().appending(path: "job.json")
     let original = try Data(contentsOf: manifest)
     let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
     model.onReviewPendingUploads = { _ in
         // The job disappears while the dialog is open.
         try? FileManager.default.removeItem(at: manifest)
-        return [job.id]
+        return [job.id, second.id]
     }
     model.resumePendingUploads()
     #expect(!model.isUploading)
     #expect(!FileManager.default.fileExists(atPath: manifest.path))
+    #expect(try store.all().first?.publicUploadApproved == nil)
 
     try original.write(to: manifest, options: .atomic)
     let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
