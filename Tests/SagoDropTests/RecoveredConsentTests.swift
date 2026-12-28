@@ -236,7 +236,7 @@ private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if request.httpMethod == "GET" {
-            let result = #"{"id":"\#(url.lastPathComponent)","status":"ready","result":{"url":"https://mock.invalid/file.png","markdown":"file"}}"#
+            let result = #"{"id":"\#(url.lastPathComponent)","status":"ready","result":{"url":"https://mock.invalid/\#(url.lastPathComponent).png","markdown":"file"}}"#
             client?.urlProtocol(self, didLoad: Data(result.utf8))
         }
         client?.urlProtocolDidFinishLoading(self)
@@ -256,12 +256,20 @@ private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
     defer { session.invalidateAndCancel() }
     let api = MediaAPI(baseURL: URL(string: "https://mock.invalid")!, session: session, uploadToken: { "fixture" })
     let store = PendingUploadStore(directory: root.appending(path: "pending"))
-    let link = "https://mock.invalid/file.png"
 
-    enum Mode { case automatic, retry, review, empty, changed }
-    for mode in [Mode.automatic, .retry, .review, .empty, .changed] {
+
+    enum Mode { case automatic, retry, review, empty, changed, batch }
+    for mode in [Mode.automatic, .retry, .review, .empty, .changed, .batch] {
         let job = try store.stage(source, filename: "file.png", baseURL: api.baseURL,
                                   publicUploadApproved: mode == .review ? nil : true, approvalScope: api.approvalScope)
+        var expected = Set(["https://mock.invalid/\(job.id).png"])
+        if mode == .batch {
+            for _ in 1...5 {
+                let extra = try store.stage(source, filename: "file.png", baseURL: api.baseURL,
+                                            publicUploadApproved: true, approvalScope: api.approvalScope)
+                expected.insert("https://mock.invalid/\(extra.id).png")
+            }
+        }
         let model = UploadModel(pendingUploads: store, api: api)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -279,17 +287,29 @@ private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
         while model.isUploading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         try #require(!model.isUploading)
         #expect(try store.all().isEmpty)
-        let recent = try #require(model.recent.first)
-        #expect(recent.url == link)
-        if mode == .automatic || mode == .changed {
-            if mode == .automatic { #expect(board.changeCount == version) }
+        #expect(Set(model.recentLinks) == expected)
+        if mode == .automatic || mode == .changed || mode == .batch {
+            if mode != .changed { #expect(board.changeCount == version) }
             #expect(board.string(forType: .string) == (mode == .changed ? "newer" : "copied while closed"))
             #expect(!states.contains(.success))
             #expect(states.last == .idle)
-            #expect(model.copy(recent.url))
+            let other = UploadModel(pendingUploads: store, api: MediaAPI(uploadToken: { "other" }))
+            other.restoreRecoveredLinks()
+            #expect(other.recentLinks.isEmpty)
+            let relaunched = UploadModel(pendingUploads: store, api: api)
+            relaunched.pasteboard = board
+            relaunched.restoreRecoveredLinks()
+            #expect(Set(relaunched.recentLinks) == expected)
+            for link in expected {
+                relaunched.copyRecentLink(link)
+                #expect(board.string(forType: .string) == link)
+            }
+            let delivered = UploadModel(pendingUploads: store, api: api)
+            delivered.restoreRecoveredLinks()
+            #expect(delivered.recentLinks.isEmpty)
         } else {
             #expect(states.last == .success)
+            #expect(board.string(forType: .string) == "https://mock.invalid/\(job.id).png")
         }
-        #expect(board.string(forType: .string) == link)
     }
 }

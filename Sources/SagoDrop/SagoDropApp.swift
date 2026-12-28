@@ -53,6 +53,7 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
 #endif
         menuBarController = MenuBarController(model: model)
         model.restorePartialLinks()
+        model.restoreRecoveredLinks()
         model.resumePendingUploads()
 #if DEBUG
         if let testFile = ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] {
@@ -388,11 +389,13 @@ final class UploadModel {
         do {
             try Keychain.delete()
             recent.removeAll()
+            recoveredLinks.removeAll()
             do {
+                try removeSavedLinks(at: recoveredLinksURL)
                 try clearPartialLinks()
                 report("Signed out")
             } catch {
-                reportAttention("Signed out, but saved links couldn’t be removed from \(partialLinksURL.path).")
+                reportAttention("Signed out, but saved links couldn’t be removed from \(pendingUploads.directory.path).")
             }
         } catch {
             reportAttention(error.localizedDescription)
@@ -400,7 +403,7 @@ final class UploadModel {
         }
     }
 
-    private struct PartialLinks: Codable {
+    private struct SavedLinks: Codable {
         let scope: String
         let savedAt: Date
         let urls: [String]
@@ -408,29 +411,82 @@ final class UploadModel {
 
     private var partialLinksURL: URL { pendingUploads.directory.appending(path: "partial-links.json") }
 
-    func clearPartialLinks() throws {
-        if unlink(partialLinksURL.path) != 0, errno != ENOENT {
+    func clearPartialLinks() throws { try removeSavedLinks(at: partialLinksURL) }
+
+    private func removeSavedLinks(at file: URL) throws {
+        if unlink(file.path) != 0, errno != ENOENT {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 
     func savePartialLinks(_ count: Int, scope: String?) {
         guard count > 0, let scope else { return }
-        let links = PartialLinks(scope: scope, savedAt: Date(), urls: recent.prefix(count).map(\.url))
+        let links = SavedLinks(scope: scope, savedAt: Date(), urls: recent.prefix(count).map(\.url))
         do {
-            let scratch = pendingUploads.directory.appending(path: ".staging-" + UUID().uuidString)
-            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
-                                                    attributes: [.posixPermissions: 0o700])
-            defer { try? FileManager.default.removeItem(at: scratch) }
-            let file = scratch.appending(path: "links.json")
-            let data = try JSONEncoder().encode(links)
-            guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]),
-                  rename(file.path, partialLinksURL.path) == 0 else {
-                throw CocoaError(.fileWriteUnknown)
-            }
+            try writeLinks(links, to: partialLinksURL)
         } catch {
             reportAttention("Copy successful links from Recent Uploads before quitting. They couldn’t be saved.")
         }
+    }
+
+    private func writeLinks(_ links: SavedLinks, to destination: URL) throws {
+        let scratch = pendingUploads.directory.appending(path: ".staging-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let file = scratch.appending(path: "links.json")
+        let data = try JSONEncoder().encode(links)
+        guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]),
+              rename(file.path, destination.path) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    private var recoveredLinksURL: URL { pendingUploads.directory.appending(path: "recovered-links.json") }
+    private var recoveredLinks: [String] = []
+
+    var recentLinks: [String] {
+        let recovered = Set(recoveredLinks)
+        return recoveredLinks + recent.map(\.url).filter { !recovered.contains($0) }
+    }
+
+    private func savedRecovery(scope: String) throws -> [String] {
+        guard FileManager.default.fileExists(atPath: recoveredLinksURL.path) else { return [] }
+        let links = try JSONDecoder().decode(SavedLinks.self, from: Data(contentsOf: recoveredLinksURL))
+        guard links.scope == scope else {
+            throw MediaError.message("Saved links belong to another sign-in.")
+        }
+        return links.urls
+    }
+
+    func restoreRecoveredLinks() {
+        guard FileManager.default.fileExists(atPath: recoveredLinksURL.path), let scope = api.approvalScope else { return }
+        do { recoveredLinks = try savedRecovery(scope: scope) }
+        catch { reportAttention("Couldn’t restore recovered links for this sign-in.") }
+    }
+
+    private func saveRecoveredLink(_ url: String, scope: String?) throws {
+        guard let scope else { throw MediaError.message("Sign in to recover links.") }
+        let urls = [url] + (try savedRecovery(scope: scope)).filter { $0 != url }
+        try writeLinks(SavedLinks(scope: scope, savedAt: Date(), urls: urls), to: recoveredLinksURL)
+        recoveredLinks = urls
+    }
+
+    func copyRecentLink(_ url: String) {
+        guard copy(url) else { reportAttention("Couldn’t copy the link."); return }
+        if recoveredLinks.contains(url), let scope = api.approvalScope {
+            do {
+                let remaining = try savedRecovery(scope: scope).filter { $0 != url }
+                if remaining.isEmpty { try removeSavedLinks(at: recoveredLinksURL) }
+                else { try writeLinks(SavedLinks(scope: scope, savedAt: Date(), urls: remaining), to: recoveredLinksURL) }
+                recoveredLinks = remaining
+                remember(UploadResult(url: url, markdown: url, previewUrl: nil))
+            } catch {
+                reportAttention("Copied the link, but couldn’t clear its saved copy.")
+                return
+            }
+        }
+        report("Copied link")
     }
 
     func restorePartialLinks(now: Date = Date()) {
@@ -445,7 +501,7 @@ final class UploadModel {
                 return
             }
         }
-        guard let data, let links = try? JSONDecoder().decode(PartialLinks.self, from: data),
+        guard let data, let links = try? JSONDecoder().decode(SavedLinks.self, from: data),
               now.timeIntervalSince(links.savedAt) < lifetime else {
             do { try clearPartialLinks() }
             catch { reportAttention("Couldn’t remove saved links from \(partialLinksURL.path).") }
@@ -492,7 +548,7 @@ final class UploadModel {
         let scope = api.approvalScope
         var approved = Set(pending.filter { $0.canResume(scope: scope) }.map(\.id))
         var clipboardVersion = pasteboard.changeCount
-        let initiallyEmpty = pasteboard.types?.isEmpty ?? true
+        let initiallyEmpty = pasteboard.types?.isEmpty == true
         var selectedNow = Set<String>()
         let review = pending.filter {
             !approved.contains($0.id) && (userInitiated || $0.publicUploadApproved != false)
@@ -524,14 +580,16 @@ final class UploadModel {
                     let result = try await finishPending(upload, reviewed: expiredReview.contains(upload.id)) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
                     // The clipboard may have changed while the app was closed.
                     let explicit = userInitiated || selectedNow.contains(upload.id)
-                    let copyToEmpty = initiallyEmpty && selectedNow.isEmpty && pasteboard.changeCount == clipboardVersion
+                    let copyToEmpty = initiallyEmpty && approved.count == 1 && pasteboard.changeCount == clipboardVersion
                     if explicit || copyToEmpty {
                         try copyCompletedLink(result.url, version: &clipboardVersion)
                         didCopy = true
+                        remember(result)
+                        completed += 1
+                    } else {
+                        try saveRecoveredLink(result.url, scope: scope)
                     }
                     try pendingUploads.remove(upload)
-                    remember(result)
-                    completed += 1
                     if explicit || copyToEmpty {
                         report("Copied \(upload.filename)")
                     } else {
