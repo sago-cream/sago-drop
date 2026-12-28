@@ -37,17 +37,26 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.applicationIconImage = AppResources.appIcon
-        MediaPreparation.cleanUpDiscordCache()
         let model = UploadModel()
         uploadModel = model
+#if DEBUG
+        if ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] != nil {
+            model.pasteboard = NSPasteboard.withUniqueName()
+        } else {
+            MediaPreparation.cleanUpDiscordCache()
+        }
+#else
+        MediaPreparation.cleanUpDiscordCache()
+#endif
         menuBarController = MenuBarController(model: model)
         model.resumePendingUploads()
 #if DEBUG
         if let testFile = ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] {
-            model.onSmokeTestComplete = { succeeded in
+            model.onSmokeTestComplete = { [weak model] succeeded in
                 smokeLog("complete success=\(succeeded)")
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(250))
+                    model?.pasteboard.releaseGlobally()
                     NSApplication.shared.terminate(nil)
                 }
             }
@@ -97,6 +106,7 @@ enum UploadProgressUpdate {
 final class UploadModel {
     private static let discordUploadLimitKey = "discordUploadLimit"
 
+    lazy var pasteboard: NSPasteboard = .general
     var isUploading = false
     private var signingIn = false
     var isSharing: Bool { isUploading && !signingIn }
@@ -164,7 +174,7 @@ final class UploadModel {
     func uploadCopiedFiles() {
         guard !isBusy else { return }
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
-        let urls = (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: options) as? [NSURL])?
+        let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [NSURL])?
             .map { $0 as URL } ?? []
         guard !urls.isEmpty else {
             reportAttention("Copy a supported file first")
@@ -280,7 +290,7 @@ final class UploadModel {
                     try pendingUploads.remove(pending)
                     remember(result)
 #if DEBUG
-                    smokeLog("clipboard=\(NSPasteboard.general.string(forType: .string) ?? "")")
+                    smokeLog("clipboard=\(pasteboard.string(forType: .string) ?? "")")
 #endif
                     completionStatus = "Copied \(url.lastPathComponent)"
                 } catch {
@@ -354,8 +364,8 @@ final class UploadModel {
 
     @discardableResult
     func copy(_ value: String) -> Bool {
-        NSPasteboard.general.clearContents()
-        return NSPasteboard.general.setString(value, forType: .string)
+        pasteboard.clearContents()
+        return pasteboard.setString(value, forType: .string)
     }
 
     private func finishPending(_ pending: PendingUpload, onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
@@ -411,7 +421,7 @@ final class UploadModel {
             if needsUpdate { onUpdateRequired?() }
             onUploadProgressChange?(nil)
 #if DEBUG
-            smokeLog("clipboard=\(NSPasteboard.general.string(forType: .string) ?? "")")
+            smokeLog("clipboard=\(pasteboard.string(forType: .string) ?? "")")
 #endif
             onMenuBarStateChange?(failed ? .failure : .success)
 #if DEBUG
@@ -421,8 +431,8 @@ final class UploadModel {
     }
 
     private func copyFile(_ url: URL) throws {
-        NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.writeObjects([url as NSURL]) else {
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects([url as NSURL]) else {
             throw MediaError.message("Couldn’t copy the prepared file")
         }
     }
