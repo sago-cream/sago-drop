@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Security
 import SwiftUI
 import UniformTypeIdentifiers
@@ -51,6 +52,7 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
         model.cleanUpDiscordCache()
 #endif
         menuBarController = MenuBarController(model: model)
+        model.restorePartialLinks()
         model.resumePendingUploads()
 #if DEBUG
         if let testFile = ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] {
@@ -288,6 +290,7 @@ final class UploadModel {
             }
 
             let scope = api.approvalScope
+            var completed = 0
             var needsUpdate = false
             var completionStatus: String?
             var failureStatus: String?
@@ -329,6 +332,7 @@ final class UploadModel {
                     try copyCompletedLink(result.url, version: &clipboardVersion)
                     try pendingUploads.remove(pending)
                     remember(result)
+                    completed += 1
 #if DEBUG
                     smokeLog("clipboard=\(pasteboard.string(forType: .string) ?? "")")
 #endif
@@ -344,6 +348,7 @@ final class UploadModel {
                     NSSound.beep()
                 }
             }
+            if failureStatus != nil { savePartialLinks(completed, scope: scope) }
             isUploading = false
             if needsUpdate { onUpdateRequired?() }
             else if let failureStatus {
@@ -382,11 +387,72 @@ final class UploadModel {
         guard !isBusy else { return }
         do {
             try Keychain.delete()
-            report("Signed out")
+            recent.removeAll()
+            do {
+                try clearPartialLinks()
+                report("Signed out")
+            } catch {
+                reportAttention("Signed out, but saved links couldn’t be removed from \(partialLinksURL.path).")
+            }
         } catch {
             reportAttention(error.localizedDescription)
             NSSound.beep()
         }
+    }
+
+    private struct PartialLinks: Codable {
+        let scope: String
+        let savedAt: Date
+        let urls: [String]
+    }
+
+    private var partialLinksURL: URL { pendingUploads.directory.appending(path: "partial-links.json") }
+
+    func clearPartialLinks() throws {
+        if unlink(partialLinksURL.path) != 0, errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    func savePartialLinks(_ count: Int, scope: String?) {
+        guard count > 0, let scope else { return }
+        let links = PartialLinks(scope: scope, savedAt: Date(), urls: recent.prefix(count).map(\.url))
+        do {
+            let scratch = pendingUploads.directory.appending(path: ".staging-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let file = scratch.appending(path: "links.json")
+            let data = try JSONEncoder().encode(links)
+            guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]),
+                  rename(file.path, partialLinksURL.path) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        } catch {
+            reportAttention("Copy successful links from Recent Uploads before quitting. They couldn’t be saved.")
+        }
+    }
+
+    func restorePartialLinks(now: Date = Date()) {
+        guard FileManager.default.fileExists(atPath: partialLinksURL.path) else { return }
+        let lifetime: TimeInterval = 7 * 86400
+        let data = try? Data(contentsOf: partialLinksURL)
+        if data == nil {
+            // A temporary read failure must not discard recent links.
+            guard let modified = try? partialLinksURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(modified) >= lifetime else {
+                reportAttention("Couldn’t read saved links. Sago Drop will try again next launch.")
+                return
+            }
+        }
+        guard let data, let links = try? JSONDecoder().decode(PartialLinks.self, from: data),
+              now.timeIntervalSince(links.savedAt) < lifetime else {
+            do { try clearPartialLinks() }
+            catch { reportAttention("Couldn’t remove saved links from \(partialLinksURL.path).") }
+            return
+        }
+        guard links.scope == api.approvalScope else { return }
+        recent = links.urls.prefix(5).map { UploadResult(url: $0, markdown: $0, previewUrl: nil) }
     }
 
     func remember(_ result: UploadResult) {
@@ -445,6 +511,7 @@ final class UploadModel {
         onMenuBarStateChange?(.uploading)
         Task {
             var failed = false
+            var completed = 0
             var needsUpdate = false
             for var upload in pending where approved.contains(upload.id) {
                 upload.approvalScope = scope
@@ -454,6 +521,7 @@ final class UploadModel {
                     try copyCompletedLink(result.url, version: &clipboardVersion)
                     try pendingUploads.remove(upload)
                     remember(result)
+                    completed += 1
                     report("Copied \(upload.filename)")
                 } catch {
                     failed = true
@@ -461,6 +529,7 @@ final class UploadModel {
                     else { reportAttention(error.localizedDescription) }
                 }
             }
+            if failed { savePartialLinks(completed, scope: scope) }
             isUploading = false
             if needsUpdate { onUpdateRequired?() }
             onUploadProgressChange?(nil)
