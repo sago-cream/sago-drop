@@ -188,3 +188,22 @@ private final class ReceivingFixture: URLProtocol, @unchecked Sendable {
         #expect(message.contains("Retry Pending Uploads"))
     }
 }
+
+@Test func interruptedStagingIsInvisibleAndOnlyAbandonedScratchFoldersExpire() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingUploadStore(directory: root)
+    let scratch = root.appending(path: ".staging-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    let source = root.appending(path: "source.png")
+    try Data("original".utf8).write(to: source)
+    try Data("{".utf8).write(to: scratch.appending(path: "job.json"))
+    #expect(try !store.hasUploads())
+    let job = try store.stage(source, filename: "source.png", baseURL: URL(string: "https://example.invalid")!)
+    store.cleanUpInterruptedStaging()
+    #expect(FileManager.default.fileExists(atPath: scratch.path))
+    store.cleanUpInterruptedStaging(now: Date().addingTimeInterval(2 * 86400))
+    #expect(!FileManager.default.fileExists(atPath: scratch.path))
+    #expect(try store.all() == [job])
+    #expect(try Data(contentsOf: job.fileURL) == Data("original".utf8))
+}
