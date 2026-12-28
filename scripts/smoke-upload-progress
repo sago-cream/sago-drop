@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const directory = await mkdtemp(join(tmpdir(), "sago-drop-jobs-smoke-"));
 const jobs = new Map();
 const uploads = new Map();
+const lookups = new Set();
 const restartAccepted = Promise.withResolvers();
 
 const server = Bun.serve({
@@ -25,9 +26,11 @@ const server = Bun.serve({
     }
     const id = path.split("/").at(-1);
     if (request.method === "GET") {
+      lookups.add(id);
       const job = jobs.get(id);
       if (!job) return new Response("Not found", { status: 404 });
       // Require multiple short requests even when the runner stalls between polls.
+      job.pollTimes.push(Date.now());
       job.ready = ++job.polls >= 3 && Date.now() >= job.readyAt;
       const status = job.ready ? (job.filename.includes("fail") ? "failed" : "ready") : "processing";
       const url = `${server.url}files/${encodeURIComponent(job.filename)}`;
@@ -36,7 +39,7 @@ const server = Bun.serve({
     if (request.method !== "POST" || path !== "/v1/upload-jobs") return new Response(`Not found: ${request.method} ${path}`, { status: 404 });
     const filename = request.headers.get("x-media-filename");
     const key = request.headers.get("idempotency-key");
-    uploads.set(filename, (uploads.get(filename) ?? 0) + 1);
+    uploads.set(key, (uploads.get(key) ?? 0) + 1);
     const hasher = new Bun.CryptoHasher("sha256");
     const reader = request.body.getReader();
     while (true) {
@@ -47,7 +50,7 @@ const server = Bun.serve({
     }
     if (hasher.digest("hex") !== request.headers.get("x-media-sha256")) return new Response("Bad digest", { status: 422 });
     const readyAt = filename === "delayed.png" ? Date.now() + 130_000 : 0;
-    jobs.set(key, { filename, readyAt, polls: 0, checks: 0 });
+    jobs.set(key, { filename, readyAt, pollTimes: [], polls: 0, checks: 0 });
     if (filename === "restart.png") restartAccepted.resolve();
     // Lose the acknowledgement after saving the file; the client must look up the same job.
     if (filename.includes("lost-ack")) return new Response("Temporary failure", { status: 503 });
@@ -68,9 +71,10 @@ async function scenario(name, filename, size, success, restart = false) {
   const file = join(directory, filename);
   await Bun.write(file, new Uint8Array(size));
   const pending = join(directory, `pending-${filename}`);
+  jobs.clear(); uploads.clear(); lookups.clear();
   const startedAt = Date.now();
   let { child, output } = await launch(file, pending);
-  let watchdog = setTimeout(() => child.kill(), filename.includes("delayed") ? 155_000 : 25_000);
+  let watchdog = setTimeout(() => child.kill("SIGKILL"), filename.includes("delayed") ? 155_000 : 25_000);
   if (restart) {
     await Promise.race([restartAccepted.promise, child.exited.then(async code => {
       throw new Error(`App exited ${code} before upload acceptance\n${await output}`);
@@ -80,7 +84,7 @@ async function scenario(name, filename, size, success, restart = false) {
     if (before.includes("SMOKE state=success")) throw new Error("Premature checkmark before restart");
     clearTimeout(watchdog);
     ({ child, output } = await launch(file, pending));
-    watchdog = setTimeout(() => child.kill(), 25_000);
+    watchdog = setTimeout(() => child.kill("SIGKILL"), 25_000);
   }
   const code = await child.exited;
   const log = await output;
@@ -91,11 +95,24 @@ async function scenario(name, filename, size, success, restart = false) {
   }
   if (success) {
     const url = `${server.url}files/${encodeURIComponent(filename)}`;
-    if (!log.includes(`SMOKE clipboard=${url}`) || log.indexOf("SMOKE clipboard=") > log.indexOf("SMOKE state=success")) throw new Error(`Checkmark appeared without the final clipboard URL\n${log}`);
+    const clipboard = log.split("\n").filter(line => line.startsWith("SMOKE clipboard="));
+    if (clipboard.length !== 1 || clipboard[0] !== `SMOKE clipboard=${url}` || log.indexOf(clipboard[0]) > log.indexOf("SMOKE state=success")) throw new Error(`Checkmark appeared without the final clipboard URL\n${log}`);
     const job = [...jobs.values()].find(job => job.filename === filename);
     if (!job?.public) throw new Error(`${name} completed without a successful public link check`);
   } else if (log.includes("SMOKE state=success")) throw new Error("Failed processing showed a checkmark");
-  if (uploads.get(filename) !== 1) throw new Error(`${name} uploaded ${uploads.get(filename)} times`);
+  const [id] = jobs.keys();
+  if (jobs.size !== 1 || uploads.size !== 1 || uploads.get(id) !== 1 || lookups.size !== 1 || !lookups.has(id) || jobs.get(id).filename !== filename)
+    throw new Error(`${name}: expected exactly one job identity and one POST`);
+  if (filename === "delayed.png") {
+    const { readyAt, pollTimes } = jobs.get(id);
+    if (!pollTimes.some(time => time >= readyAt - 90_000 && time < readyAt - 40_000))
+      throw new Error("Missing intermediate polling during long processing");
+  }
+  const leftovers = await readdir(pending).catch(error => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  if (leftovers.some(entry => entry !== "recovery-choices.json")) throw new Error(`${name}: pending files remain after completion`);
   console.log(`PASS ${name} (${((Date.now() - startedAt) / 1000).toFixed(1)}s, one upload; checkmark follows clipboard and public availability)`);
 }
 try {
