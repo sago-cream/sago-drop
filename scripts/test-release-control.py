@@ -74,10 +74,14 @@ class ReleaseControlTests(unittest.TestCase):
 
     def test_recovery_pins_source_and_limits_workflow_changes(self):
         workflow = "d" * 40
+        remote = workflow
         changes = ".github/workflows/release-candidate.yml"
+
         def command(*args):
             if args[1] == "rev-parse":
                 return workflow
+            if args[1] == "ls-remote":
+                return f"{remote}\trefs/tags/v0.12.0-recovery.1"
             if args[1] == "merge-base":
                 return ""
             self.assertEqual(args[1], "diff")
@@ -88,6 +92,10 @@ class ReleaseControlTests(unittest.TestCase):
                 release.recovery_source("v0.12.1", workflow)
             with self.assertRaises(SystemExit):
                 release.recovery_source("v0.12.0", self.sha)
+            remote = self.sha
+            with self.assertRaisesRegex(SystemExit, "Recovery tag changed"):
+                release.recovery_source("v0.12.0", workflow)
+            remote = workflow
             changes += "\nSources/SagoDrop/SagoDropApp.swift"
             with self.assertRaises(SystemExit):
                 release.recovery_source("v0.12.0", workflow)

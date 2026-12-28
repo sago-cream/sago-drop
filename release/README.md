@@ -18,9 +18,11 @@ For notarization, the verified candidate workflow accepts either the existing Ap
 ### v0.12.0 recovery
 
 Run 52332734864 stopped before packaging because macOS Bash rejected an empty
-array. It produced no submission or archive. For this tag only, dispatch
-`release-candidate.yml` from the reviewed main revision with `tag=v0.12.0`.
-Use that same revision for any notarization resume and publication. The workflow
+array. It produced no submission or archive. The signing environment requires
+a tag. Create the lightweight tag `v0.12.0-recovery.1` once at the reviewed main
+revision. Dispatch `release-candidate.yml` from that recovery tag with
+`tag=v0.12.0`. Resume from the same recovery tag if necessary. Publish from
+main at the identical revision. Never move either tag. The workflow
 checks out the immutable tag for tests and packaging. The controller verifies
 the pinned source and limits the difference to release tooling. All other
 versions use the normal tag dispatch above.
