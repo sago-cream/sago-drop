@@ -117,8 +117,10 @@ Sago Drop** in the prompt. Older versions show a download link and Homebrew comm
 ## Privacy
 
 - The device credential is stored in macOS Keychain.
-- Recovered links awaiting a copy are saved locally for the same sign-in until
-  you copy them from Recent Uploads or sign out.
+- Up to 50 uncopied links are saved privately on this Mac for the same sign-in.
+  Copying a link removes it from this list. Each link expires after seven days
+  and is cleared on the next launch or recovery. Signing out clears the list.
+  When it fills, additional jobs stay pending until you retry them.
 - Up to five successful links from the latest partially failed batch are saved
   locally for Recent Uploads. They are cleared on sign-out or the first launch
   after seven days. Only the same sign-in restores them.

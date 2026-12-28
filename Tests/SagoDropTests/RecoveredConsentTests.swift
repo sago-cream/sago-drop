@@ -313,3 +313,28 @@ private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
         }
     }
 }
+
+@MainActor
+@Test func recoveredLinksExpireIndividuallyAndStopAtCapacity() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = PendingUploadStore(directory: root)
+    let api = MediaAPI(uploadToken: { "fixture" })
+    let model = UploadModel(pendingUploads: store, api: api)
+    let now = Date()
+    try model.saveRecoveredLink("old", scope: api.approvalScope, now: now.addingTimeInterval(-6 * 86400))
+    for i in 1...49 {
+        try model.saveRecoveredLink("link-\(i)", scope: api.approvalScope, now: now)
+    }
+    let file = root.appending(path: "recovered-links.json")
+    let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+    #expect(attrs[.posixPermissions] as? Int == 0o600)
+    #expect(throws: MediaError.self) { try model.saveRecoveredLink("extra", scope: api.approvalScope, now: now) }
+    model.restoreRecoveredLinks(now: now.addingTimeInterval(86400))
+    #expect(model.recentLinks.count == 49)
+    #expect(!model.recentLinks.contains("old"))
+    model.restoreRecoveredLinks(now: now.addingTimeInterval(7 * 86400))
+    #expect(model.recentLinks.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+}

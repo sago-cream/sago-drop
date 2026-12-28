@@ -432,7 +432,7 @@ final class UploadModel {
         }
     }
 
-    private func writeLinks(_ links: SavedLinks, to destination: URL) throws {
+    private func writeLinks(_ links: some Encodable, to destination: URL) throws {
         let scratch = pendingUploads.directory.appending(path: ".staging-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -445,44 +445,81 @@ final class UploadModel {
         }
     }
 
+    private struct RecoveredLink: Codable {
+        let scope: String
+        let savedAt: Date
+        let url: String
+    }
+
     private var recoveredLinksURL: URL { pendingUploads.directory.appending(path: "recovered-links.json") }
-    private var recoveredLinks: [String] = []
+    private var recoveredLinks: [RecoveredLink] = []
 
     var recentLinks: [String] {
-        let recovered = Set(recoveredLinks)
-        return recoveredLinks + recent.map(\.url).filter { !recovered.contains($0) }
+        let urls = recoveredLinks.filter { Date().timeIntervalSince($0.savedAt) < 7 * 86400 }.map(\.url)
+        let recovered = Set(urls)
+        return urls + recent.map(\.url).filter { !recovered.contains($0) }
     }
 
-    private func savedRecovery(scope: String) throws -> [String] {
+    private func persistRecoveredLinks(_ links: [RecoveredLink]) throws {
+        if links.isEmpty { try removeSavedLinks(at: recoveredLinksURL) }
+        else { try writeLinks(links, to: recoveredLinksURL) }
+    }
+
+    private func savedRecovery(now: Date) throws -> [RecoveredLink] {
         guard FileManager.default.fileExists(atPath: recoveredLinksURL.path) else { return [] }
-        let links = try JSONDecoder().decode(SavedLinks.self, from: Data(contentsOf: recoveredLinksURL))
-        guard links.scope == scope else {
-            throw MediaError.message("Saved links belong to another sign-in.")
+        let lifetime: TimeInterval = 7 * 86400
+        let data: Data
+        do { data = try Data(contentsOf: recoveredLinksURL) }
+        catch {
+            guard let modified = try recoveredLinksURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(modified) >= lifetime else { throw error }
+            try removeSavedLinks(at: recoveredLinksURL)
+            return []
         }
-        return links.urls
+        guard let links = try? JSONDecoder().decode([RecoveredLink].self, from: data) else {
+            try removeSavedLinks(at: recoveredLinksURL)
+            return []
+        }
+        let valid = links.filter { now.timeIntervalSince($0.savedAt) < lifetime }
+        if valid.count != links.count { try persistRecoveredLinks(valid) }
+        return valid
     }
 
-    func restoreRecoveredLinks() {
-        guard FileManager.default.fileExists(atPath: recoveredLinksURL.path), let scope = api.approvalScope else { return }
-        do { recoveredLinks = try savedRecovery(scope: scope) }
-        catch { reportAttention("Couldn’t restore recovered links for this sign-in.") }
+    func restoreRecoveredLinks(now: Date = Date()) {
+        recoveredLinks = []
+        do {
+            let links = try savedRecovery(now: now)
+            guard !links.isEmpty, let scope = api.approvalScope else { return }
+            recoveredLinks = links.filter { $0.scope == scope }
+        } catch { reportAttention("Couldn’t restore recovered links for this sign-in.") }
     }
 
-    private func saveRecoveredLink(_ url: String, scope: String?) throws {
+    func saveRecoveredLink(_ url: String, scope: String?, now: Date = Date()) throws {
         guard let scope else { throw MediaError.message("Sign in to recover links.") }
-        let urls = [url] + (try savedRecovery(scope: scope)).filter { $0 != url }
-        try writeLinks(SavedLinks(scope: scope, savedAt: Date(), urls: urls), to: recoveredLinksURL)
-        recoveredLinks = urls
+        var links = try savedRecovery(now: now)
+        if !links.contains(where: { $0.scope == scope && $0.url == url }) {
+            guard links.count < 50 else {
+                throw MediaError.message("Copy saved links from Recent Uploads, then choose Retry Pending Uploads.")
+            }
+            links.insert(RecoveredLink(scope: scope, savedAt: now, url: url), at: 0)
+            try persistRecoveredLinks(links)
+        }
+        recoveredLinks = links.filter { $0.scope == scope }
     }
 
     func copyRecentLink(_ url: String) {
+        let recovered = recoveredLinks.first { $0.url == url }
+        if let recovered, recovered.scope != api.approvalScope || Date().timeIntervalSince(recovered.savedAt) >= 7 * 86400 {
+            restoreRecoveredLinks()
+            reportAttention("This recovered link is no longer available for this sign-in.")
+            return
+        }
         guard copy(url) else { reportAttention("Couldn’t copy the link."); return }
-        if recoveredLinks.contains(url), let scope = api.approvalScope {
+        if let recovered {
             do {
-                let remaining = try savedRecovery(scope: scope).filter { $0 != url }
-                if remaining.isEmpty { try removeSavedLinks(at: recoveredLinksURL) }
-                else { try writeLinks(SavedLinks(scope: scope, savedAt: Date(), urls: remaining), to: recoveredLinksURL) }
-                recoveredLinks = remaining
+                let remaining = try savedRecovery(now: Date()).filter { $0.scope != recovered.scope || $0.url != url }
+                try persistRecoveredLinks(remaining)
+                recoveredLinks = remaining.filter { $0.scope == recovered.scope }
                 remember(UploadResult(url: url, markdown: url, previewUrl: nil))
             } catch {
                 reportAttention("Copied the link, but couldn’t clear its saved copy.")
