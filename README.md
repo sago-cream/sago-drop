@@ -113,6 +113,9 @@ Sago Drop** in the prompt. Older versions show a download link and Homebrew comm
 ## Privacy
 
 - The device credential is stored in macOS Keychain.
+- After a partial failure, up to five successful links from that batch are saved
+  locally for Recent Uploads. They are cleared on sign-out or the first launch
+  after seven days. Only the same sign-in restores them.
 - Video processing happens locally on the Mac.
 - Prepared Discord attachments remain in the app cache so they are still
   available when pasted. Sago Drop removes entries older than one day when it

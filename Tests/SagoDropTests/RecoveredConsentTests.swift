@@ -193,3 +193,25 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     #expect(!restored.canResume(scope: first.approvalScope))
     #expect(try Data(contentsOf: restored.fileURL) == Data("private".utf8))
 }
+
+@MainActor
+@Test func partialLinksOnlyRestoreCompletedItemsForTheSameSignIn() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = PendingUploadStore(directory: root)
+    let api = MediaAPI(uploadToken: { "first-fixture" })
+    let model = UploadModel(pendingUploads: store, api: api)
+    for name in ["old", "a", "b"] {
+        model.remember(UploadResult(url: name, markdown: name, previewUrl: nil))
+    }
+    model.savePartialLinks(2, scope: api.approvalScope)
+    let switched = UploadModel(pendingUploads: store, api: MediaAPI(uploadToken: { "other-fixture" }))
+    switched.restorePartialLinks()
+    #expect(switched.recent.isEmpty)
+    let restored = UploadModel(pendingUploads: store, api: api)
+    restored.restorePartialLinks()
+    #expect(restored.recent.map(\.url) == ["b", "a"])
+    restored.restorePartialLinks(now: Date().addingTimeInterval(8 * 86400))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+}

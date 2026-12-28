@@ -51,6 +51,7 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
         model.cleanUpDiscordCache()
 #endif
         menuBarController = MenuBarController(model: model)
+        model.restorePartialLinks()
         model.resumePendingUploads()
 #if DEBUG
         if let testFile = ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] {
@@ -288,6 +289,7 @@ final class UploadModel {
             }
 
             let scope = api.approvalScope
+            var completed = 0
             var needsUpdate = false
             var completionStatus: String?
             var failureStatus: String?
@@ -329,6 +331,7 @@ final class UploadModel {
                     try copyCompletedLink(result.url, version: &clipboardVersion)
                     try pendingUploads.remove(pending)
                     remember(result)
+                    completed += 1
 #if DEBUG
                     smokeLog("clipboard=\(pasteboard.string(forType: .string) ?? "")")
 #endif
@@ -344,6 +347,7 @@ final class UploadModel {
                     NSSound.beep()
                 }
             }
+            if failureStatus != nil { savePartialLinks(completed, scope: scope) }
             isUploading = false
             if needsUpdate { onUpdateRequired?() }
             else if let failureStatus {
@@ -382,11 +386,43 @@ final class UploadModel {
         guard !isBusy else { return }
         do {
             try Keychain.delete()
+            recent.removeAll()
+            try? FileManager.default.removeItem(at: partialLinksURL)
             report("Signed out")
         } catch {
             reportAttention(error.localizedDescription)
             NSSound.beep()
         }
+    }
+
+    private struct PartialLinks: Codable {
+        let scope: String
+        let savedAt: Date
+        let urls: [String]
+    }
+
+    private var partialLinksURL: URL { pendingUploads.directory.appending(path: "partial-links.json") }
+
+    func savePartialLinks(_ count: Int, scope: String?) {
+        guard count > 0, let scope else { return }
+        let links = PartialLinks(scope: scope, savedAt: Date(), urls: recent.prefix(count).map(\.url))
+        do {
+            try JSONEncoder().encode(links).write(to: partialLinksURL, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: partialLinksURL.path)
+        } catch {
+            reportAttention("Copy successful links from Recent Uploads before quitting. They couldn’t be saved.")
+        }
+    }
+
+    func restorePartialLinks(now: Date = Date()) {
+        guard let data = try? Data(contentsOf: partialLinksURL),
+              let links = try? JSONDecoder().decode(PartialLinks.self, from: data) else { return }
+        guard now.timeIntervalSince(links.savedAt) < 7 * 86400 else {
+            try? FileManager.default.removeItem(at: partialLinksURL)
+            return
+        }
+        guard links.scope == api.approvalScope else { return }
+        recent = links.urls.prefix(5).map { UploadResult(url: $0, markdown: $0, previewUrl: nil) }
     }
 
     func remember(_ result: UploadResult) {
@@ -445,6 +481,7 @@ final class UploadModel {
         onMenuBarStateChange?(.uploading)
         Task {
             var failed = false
+            var completed = 0
             var needsUpdate = false
             for var upload in pending where approved.contains(upload.id) {
                 upload.approvalScope = scope
@@ -454,6 +491,7 @@ final class UploadModel {
                     try copyCompletedLink(result.url, version: &clipboardVersion)
                     try pendingUploads.remove(upload)
                     remember(result)
+                    completed += 1
                     report("Copied \(upload.filename)")
                 } catch {
                     failed = true
@@ -461,6 +499,7 @@ final class UploadModel {
                     else { reportAttention(error.localizedDescription) }
                 }
             }
+            if failed { savePartialLinks(completed, scope: scope) }
             isUploading = false
             if needsUpdate { onUpdateRequired?() }
             onUploadProgressChange?(nil)
