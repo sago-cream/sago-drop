@@ -116,7 +116,8 @@ Sago Drop** in the prompt. Older versions show a download link and Homebrew comm
 - Video processing happens locally on the Mac.
 - Prepared Discord attachments remain in the app cache so they are still
   available when pasted. Sago Drop removes entries older than one day when it
-  launches or prepares another attachment.
+  launches or prepares another attachment, except for the folder containing
+  a file still on the clipboard.
 - Files are uploaded to `media.sagocream.com` and receive a public share URL.
 - Sago Drop asks for confirmation before the first public link upload.
 - Sago Drop has no analytics or background file scanning.
