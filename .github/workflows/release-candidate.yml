@@ -32,7 +32,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Validate reviewed source
-        run: python3 scripts/release-control.py check-tag "$RELEASE_TAG"
+        run: |
+          python3 scripts/release-control.py check-tag "$RELEASE_TAG"
+          git switch --detach "refs/tags/$RELEASE_TAG"
       - name: Validate resume provenance
         if: inputs.resume_run_id != ''
         run: |
@@ -43,7 +45,7 @@ jobs:
           r = json.loads(subprocess.check_output(["gh","api",f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"],text=True))
           assert r["path"].split("@")[0] == ".github/workflows/release-candidate.yml"
           assert r["event"] == "workflow_dispatch" and r["head_sha"] == os.environ["GITHUB_SHA"]
-          assert r["head_branch"] == os.environ["RELEASE_TAG"]
+          assert r["head_branch"] == os.environ["GITHUB_REF_NAME"]
           PY
       - uses: oven-sh/setup-bun@v2
       - run: swift test
@@ -104,9 +106,12 @@ jobs:
           elif [[ -n "$APPLE_NOTARY_KEY_ID$APPLE_NOTARY_ISSUER_ID" ]]; then
             echo 'Incomplete notarization API key configuration' >&2; exit 1
           fi
-          args=()
-          if [[ -n "$RESUME_RUN_ID" ]]; then args+=(--resume); fi
-          python3 scripts/desktop-notary.py "$RELEASE_TAG" "$RUNNER_TEMP/pending" "$RUNNER_TEMP/final" "${args[@]}"
+          set -- "$RELEASE_TAG" "$RUNNER_TEMP/pending" "$RUNNER_TEMP/final"
+          if [[ -n "$RESUME_RUN_ID" ]]; then set -- "$@" --resume; fi
+          python3 scripts/desktop-notary.py "$@"
+      - name: Require a candidate or pending notarization
+        if: steps.package.outputs.assets == '' && steps.package.outputs.pending != 'true'
+        run: exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -121,6 +126,8 @@ jobs:
           ASSETS: ${{ steps.package.outputs.assets }}
         run: |
           set -euo pipefail
+          git switch --detach "$GITHUB_SHA"
+          python3 scripts/release-control.py check-tag "$RELEASE_TAG"
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --verify-tag --draft --notes-file release/notes.md
           fi
@@ -137,7 +144,7 @@ jobs:
           overwrite: true
       - name: Report pending Apple processing
         if: steps.package.outputs.pending == 'true'
-        run: echo "Apple still processing. Resume from the same tag with resume_run_id=$GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Apple still processing. Resume from the same ref and revision ($GITHUB_REF at $GITHUB_SHA) with tag=$RELEASE_TAG and resume_run_id=$GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
       - name: Clean up signing material
         if: always()
         run: |

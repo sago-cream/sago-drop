@@ -72,6 +72,26 @@ class ReleaseControlTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "provenance"):
             self.publish()
 
+    def test_recovery_pins_source_and_limits_workflow_changes(self):
+        workflow = "d" * 40
+        changes = ".github/workflows/release-candidate.yml"
+        def command(*args):
+            if args[1] == "rev-parse":
+                return workflow
+            if args[1] == "merge-base":
+                return ""
+            self.assertEqual(args[1], "diff")
+            return changes
+        with patch.object(release, "cmd", side_effect=command):
+            self.assertEqual(release.recovery_source("v0.12.0", workflow), "8e95b7e2141c60cd04bd9eb7a58c6433289824d5")
+            with self.assertRaises(SystemExit):
+                release.recovery_source("v0.12.1", workflow)
+            with self.assertRaises(SystemExit):
+                release.recovery_source("v0.12.0", self.sha)
+            changes += "\nSources/SagoDrop/SagoDropApp.swift"
+            with self.assertRaises(SystemExit):
+                release.recovery_source("v0.12.0", workflow)
+
     def test_version_rejects_non_semver(self):
         for value in ["v1.2.3", "1.02.3", "1.2.3-beta"]:
             with self.assertRaises(SystemExit):

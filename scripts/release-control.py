@@ -101,16 +101,31 @@ def asset_names(tag):
     return [name.format(version=tag[1:]) for name in CONFIG["assets"]]
 
 
+def recovery_source(tag, workflow_sha):
+    # The v0.12.0 tag predates the macOS Bash fix. Only the controller may differ.
+    source = "8e95b7e2141c60cd04bd9eb7a58c6433289824d5"
+    require(tag == "v0.12.0" and workflow_sha == cmd("git", "rev-parse", "HEAD"), "Unexpected recovery workflow")
+    cmd("git", "merge-base", "--is-ancestor", source, workflow_sha)
+    changes = set(cmd("git", "diff", "--no-renames", "--name-only", source, workflow_sha).splitlines())
+    require(".github/workflows/release-candidate.yml" in changes and changes <= {
+        ".github/workflows/release-candidate.yml", "scripts/release-control.py",
+        "scripts/test-release-control.py", "release/README.md",
+    }, "Recovery changed files outside release tooling")
+    return source
+
+
 def check_tag(tag):
     c = candidate()
     require(tag == f"v{c['version']}", "Tag does not match the reviewed candidate")
     head = cmd("git", "rev-parse", "HEAD")
-    require(head == cmd("git", "rev-parse", f"refs/tags/{tag}^{{commit}}"), "Tag must identify this checkout")
+    require(head == os.environ.get("GITHUB_SHA", head), "Unexpected workflow checkout")
+    if os.environ.get("GITHUB_REF") == "refs/heads/main":
+        head = recovery_source(tag, head)
+    require(head == cmd("git", "rev-parse", f"refs/tags/{tag}^{{commit}}"), "Tag must identify reviewed source")
     cmd("git", "merge-base", "--is-ancestor", head, "origin/main")
     cmd("git", "merge-base", "--is-ancestor", c["changesThroughSha"], head)
     files = cmd("git", "diff", "--name-only", c["changesThroughSha"], head).splitlines()
     require(set(files) <= {"VERSION", "release/candidate.json", "release/notes.md"}, "Tagged source contains changes beyond reviewed preparation")
-    require(head == os.environ.get("GITHUB_SHA", head), "Dispatch from the release tag")
     return head
 
 
@@ -152,7 +167,12 @@ def publish(run_id, attempt, directory):
     m = json.loads(manifest_path.read_text())
     c = candidate()
     tag = f"v{c['version']}"
-    require(m["schemaVersion"] == 1 and m["tag"] == tag and m["candidate"] == c and m["sourceSha"] == run["head_sha"] and m["runId"] == run_id and m["runAttempt"] == attempt and run["head_branch"] == tag, "Candidate provenance mismatch")
+    if run["head_branch"] == "main":
+        source = recovery_source(tag, run["head_sha"])
+    else:
+        require(run["head_branch"] == tag, "Unexpected candidate ref")
+        source = run["head_sha"]
+    require(m["schemaVersion"] == 1 and m["tag"] == tag and m["candidate"] == c and m["sourceSha"] == source and m["runId"] == run_id and m["runAttempt"] == attempt, "Candidate provenance mismatch")
     require(cmd("git", "rev-parse", f"refs/tags/{tag}^{{commit}}") == m["sourceSha"], "Tag changed")
     remote = cmd("git", "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
     require(remote and remote.splitlines()[-1].split()[0] == m["sourceSha"], "Remote tag changed")
