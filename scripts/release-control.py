@@ -101,7 +101,7 @@ def asset_names(tag):
     return [name.format(version=tag[1:]) for name in CONFIG["assets"]]
 
 
-RECOVERY_TAG = "v0.12.0-recovery.1"
+RECOVERY_TAG = "v0.12.0-recovery.2"
 
 
 def recovery_source(tag, workflow_sha):
@@ -117,6 +117,7 @@ def recovery_source(tag, workflow_sha):
     require(".github/workflows/release-candidate.yml" in changes and changes <= {
         ".github/workflows/release-candidate.yml", "scripts/release-control.py",
         "scripts/test-release-control.py", "release/README.md",
+        "scripts/desktop-notary.py", "scripts/test-desktop-notary.py",
     }, "Recovery changed files outside release tooling")
     return source
 
