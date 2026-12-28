@@ -180,7 +180,7 @@ private final class ReceivingFixture: URLProtocol, @unchecked Sendable {
     defer { session.invalidateAndCancel() }
     let api = MediaAPI(baseURL: URL(string: "https://example.invalid")!, session: session, uploadToken: { "fixture" })
     let job = PendingUpload(id: "fixture", fileURL: URL(fileURLWithPath: "/fixture.png"),
-                            filename: "fixture.png", sha256: "digest", baseURL: api.baseURL, createdAt: Date())
+                            filename: "fixture.png", sha256: "digest", baseURL: api.baseURL, createdAt: Date(), approvalScope: api.approvalScope)
     do {
         _ = try await api.finish(job, receivingTimeout: .zero) { _ in }
         Issue.record("Receiving must not complete the job")
