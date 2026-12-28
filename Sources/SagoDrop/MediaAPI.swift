@@ -67,6 +67,18 @@ struct MediaAPI {
         throw MediaError.message("The access request expired")
     }
 
+    static func submissionName(for pending: PendingUpload, now: Date = Date()) throws -> String {
+        // After retention a 404 no longer distinguishes a new upload from an expired one.
+        guard now.timeIntervalSince(pending.createdAt) < 7 * 24 * 60 * 60 else {
+            throw MediaError.message("The server no longer recognizes this week-old upload. Share the file again to create a new link: \(pending.fileURL.path)")
+        }
+        let name = pending.fileURL.lastPathComponent
+        guard name.utf8.count <= 240, name.utf8.allSatisfy({ (32...126).contains($0) }) else {
+            return "\(pending.id).\(pending.fileURL.pathExtension.lowercased())"
+        }
+        return name
+    }
+
     func finish(_ pending: PendingUpload, onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
         guard pending.baseURL == baseURL else { throw MediaError.message("This upload belongs to a different media server") }
         guard let token = try uploadToken() else { throw MediaError.message("Connect to GitHub to finish your upload") }
@@ -74,6 +86,7 @@ struct MediaAPI {
         let deadline = Date().addingTimeInterval(20 * 60)
         var isFinishing = false
         var transientFailures = 0
+        var receivingSince: ContinuousClock.Instant?
         while Date() < deadline {
             try Task.checkCancellation()
             do {
@@ -86,7 +99,7 @@ struct MediaAPI {
                     request.httpMethod = "POST"
                     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                     request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                    request.setValue(pending.fileURL.lastPathComponent, forHTTPHeaderField: "X-Media-Filename")
+                    request.setValue(try Self.submissionName(for: pending), forHTTPHeaderField: "X-Media-Filename")
                     request.setValue(pending.sha256, forHTTPHeaderField: "X-Media-SHA256")
                     request.setValue(pending.id, forHTTPHeaderField: "Idempotency-Key")
                     let delegate = UploadProgressDelegate(onProgress: onProgress)
@@ -111,7 +124,13 @@ struct MediaAPI {
                     }
                     return result
                 case "failed": throw MediaError.jobFailed(job.error ?? "The upload failed. Please share the file again.")
-                case "receiving", "queued", "processing": break
+                case "receiving":
+                    let start = receivingSince ?? .now
+                    receivingSince = start
+                    if start.duration(to: .now) >= .seconds(60) {
+                        throw MediaError.message("The server is still receiving this upload. Choose Retry Pending Uploads later.")
+                    }
+                case "queued", "processing": receivingSince = nil
                 default: throw MediaError.message("Sago Media returned an unknown upload status")
                 }
                 transientFailures = 0
