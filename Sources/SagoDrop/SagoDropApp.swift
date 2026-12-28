@@ -387,8 +387,12 @@ final class UploadModel {
         do {
             try Keychain.delete()
             recent.removeAll()
-            try? FileManager.default.removeItem(at: partialLinksURL)
-            report("Signed out")
+            do {
+                try clearPartialLinks()
+                report("Signed out")
+            } catch {
+                reportAttention("Signed out, but saved links couldn’t be removed from \(partialLinksURL.path).")
+            }
         } catch {
             reportAttention(error.localizedDescription)
             NSSound.beep()
@@ -402,6 +406,11 @@ final class UploadModel {
     }
 
     private var partialLinksURL: URL { pendingUploads.directory.appending(path: "partial-links.json") }
+
+    func clearPartialLinks() throws {
+        do { try FileManager.default.removeItem(at: partialLinksURL) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { }
+    }
 
     func savePartialLinks(_ count: Int, scope: String?) {
         guard count > 0, let scope else { return }
@@ -418,7 +427,8 @@ final class UploadModel {
         guard let data = try? Data(contentsOf: partialLinksURL),
               let links = try? JSONDecoder().decode(PartialLinks.self, from: data) else { return }
         guard now.timeIntervalSince(links.savedAt) < 7 * 86400 else {
-            try? FileManager.default.removeItem(at: partialLinksURL)
+            do { try clearPartialLinks() }
+            catch { reportAttention("Couldn’t remove expired links from \(partialLinksURL.path).") }
             return
         }
         guard links.scope == api.approvalScope else { return }
