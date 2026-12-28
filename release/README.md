@@ -14,3 +14,13 @@ If a release has been published, do not replace its assets; prepare a new versio
 Publication updates the shared Homebrew tap using the sealed cask asset. The prior local release scripts are emergency tooling only; normal releases must use the hosted verified-candidate workflow.
 
 For notarization, the verified candidate workflow accepts either the existing Apple ID/app-specific password or a team App Store Connect API key through release-environment secrets `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`, and `APPLE_NOTARY_PRIVATE_KEY` (the full p8). The key is written to a temporary protected file only during notarization and removed afterward.
+
+### v0.12.0 recovery
+
+Run 52332734864 stopped before packaging because macOS Bash rejected an empty
+array. It produced no submission or archive. For this tag only, dispatch
+`release-candidate.yml` from the reviewed main revision with `tag=v0.12.0`.
+Use that same revision for any notarization resume and publication. The workflow
+checks out the immutable tag for tests and packaging. The controller verifies
+the pinned source and limits the difference to release tooling. All other
+versions use the normal tag dispatch above.
