@@ -101,10 +101,17 @@ def asset_names(tag):
     return [name.format(version=tag[1:]) for name in CONFIG["assets"]]
 
 
+RECOVERY_TAG = "v0.12.0-recovery.1"
+
+
 def recovery_source(tag, workflow_sha):
     # The v0.12.0 tag predates the macOS Bash fix. Only the controller may differ.
     source = "8e95b7e2141c60cd04bd9eb7a58c6433289824d5"
     require(tag == "v0.12.0" and workflow_sha == cmd("git", "rev-parse", "HEAD"), "Unexpected recovery workflow")
+    ref = f"refs/tags/{RECOVERY_TAG}"
+    require(cmd("git", "rev-parse", "origin/main") == workflow_sha, "Recovery requires current main")
+    require(cmd("git", "rev-parse", ref) == workflow_sha and
+            cmd("git", "ls-remote", "origin", ref) == f"{workflow_sha}\t{ref}", "Recovery tag changed")
     cmd("git", "merge-base", "--is-ancestor", source, workflow_sha)
     changes = set(cmd("git", "diff", "--no-renames", "--name-only", source, workflow_sha).splitlines())
     require(".github/workflows/release-candidate.yml" in changes and changes <= {
@@ -119,7 +126,7 @@ def check_tag(tag):
     require(tag == f"v{c['version']}", "Tag does not match the reviewed candidate")
     head = cmd("git", "rev-parse", "HEAD")
     require(head == os.environ.get("GITHUB_SHA", head), "Unexpected workflow checkout")
-    if os.environ.get("GITHUB_REF") == "refs/heads/main":
+    if os.environ.get("GITHUB_REF") == f"refs/tags/{RECOVERY_TAG}":
         head = recovery_source(tag, head)
     require(head == cmd("git", "rev-parse", f"refs/tags/{tag}^{{commit}}"), "Tag must identify reviewed source")
     cmd("git", "merge-base", "--is-ancestor", head, "origin/main")
@@ -167,7 +174,7 @@ def publish(run_id, attempt, directory):
     m = json.loads(manifest_path.read_text())
     c = candidate()
     tag = f"v{c['version']}"
-    if run["head_branch"] == "main":
+    if run["head_branch"] == RECOVERY_TAG:
         source = recovery_source(tag, run["head_sha"])
     else:
         require(run["head_branch"] == tag, "Unexpected candidate ref")
