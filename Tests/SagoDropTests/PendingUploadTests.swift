@@ -160,3 +160,31 @@ import Testing
         #expect(MediaAPI.submissionName(for: job(name)) == "fixture.png")
     }
 }
+
+private final class ReceivingFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"id":"fixture","status":"receiving"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func receivingTimeoutIsRetryable() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ReceivingFixture.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    let api = MediaAPI(baseURL: URL(string: "https://example.invalid")!, session: session, uploadToken: { "fixture" })
+    let job = PendingUpload(id: "fixture", fileURL: URL(fileURLWithPath: "/fixture.png"),
+                            filename: "fixture.png", sha256: "digest", baseURL: api.baseURL, createdAt: Date())
+    do {
+        _ = try await api.finish(job, receivingTimeout: .zero) { _ in }
+        Issue.record("Receiving must not complete the job")
+    } catch MediaError.message(let message) {
+        #expect(message.contains("Retry Pending Uploads"))
+    }
+}

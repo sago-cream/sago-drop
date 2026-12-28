@@ -75,7 +75,7 @@ struct MediaAPI {
         return name
     }
 
-    func finish(_ pending: PendingUpload, onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
+    func finish(_ pending: PendingUpload, receivingTimeout: Duration = .seconds(60), onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
         guard pending.baseURL == baseURL else { throw MediaError.message("This upload belongs to a different media server") }
         guard let token = try uploadToken() else { throw MediaError.message("Connect to GitHub to finish your upload") }
         let statusURL = endpoint("v1/upload-jobs/\(pending.id)")
@@ -123,7 +123,7 @@ struct MediaAPI {
                 case "receiving":
                     let start = receivingSince ?? .now
                     receivingSince = start
-                    if start.duration(to: .now) >= .seconds(60) {
+                    if start.duration(to: .now) >= receivingTimeout {
                         throw MediaError.message("The server is still receiving this upload. Choose Retry Pending Uploads later.")
                     }
                 case "queued", "processing": receivingSince = nil
