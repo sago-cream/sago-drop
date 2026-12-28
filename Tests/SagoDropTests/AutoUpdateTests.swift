@@ -42,3 +42,24 @@ import Testing
     #expect(GitHubReleaseUpdateClient.codeSigningRequirement.contains("dev.hsichen.SagoDrop"))
     #expect(GitHubReleaseUpdateClient.codeSigningRequirement.contains("D925G8G7CS"))
 }
+
+@MainActor
+@Test func replacementChecksForNewWorkAndReleasesTheLockOnFailure() async throws {
+    let model = UploadModel()
+    let files = [URL(fileURLWithPath: "/fixture.png")]
+    model.isUploading = true
+    do {
+        try await model.withAppReplacement { Issue.record("Should not replace during recovery") }
+        Issue.record("Expected busy error")
+    } catch is MediaError {}
+    model.isUploading = false
+    do {
+        try await model.withAppReplacement {
+            await Task.yield()
+            #expect(!model.accepts(files))
+            #expect(!model.isUploading)
+            throw CancellationError()
+        }
+    } catch is CancellationError {}
+    #expect(model.accepts(files))
+}
