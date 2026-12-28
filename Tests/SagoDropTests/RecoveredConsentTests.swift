@@ -173,6 +173,8 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     #expect(try store.all().first?.publicUploadApproved == false)
     let ledger = store.directory.appending(path: "recovery-choices.json")
     try FileManager.default.removeItem(at: ledger)
+    let missing = try #require(store.all().first)
+    #expect(!missing.canResume(scope: first.approvalScope))
     try FileManager.default.createDirectory(at: ledger, withIntermediateDirectories: false)
     let restored = try #require(store.all().first)
     #expect(!restored.canResume(scope: first.approvalScope))

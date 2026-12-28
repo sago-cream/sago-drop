@@ -70,6 +70,11 @@ struct PendingUploadStore: Sendable {
                 publicUploadApproved: publicUploadApproved, approvalScope: approvalScope)
             try JSONEncoder().encode(pending).write(to: folder.appending(path: "job.json"), options: .atomic)
             try FileManager.default.moveItem(at: folder, to: destination)
+            // A crash before this write leaves an unapproved job for review.
+            if let publicUploadApproved, var choices = try? recoveryChoices() {
+                choices[pending.choiceKey] = Choice(approved: publicUploadApproved, scope: approvalScope)
+                try? saveChoices(choices)
+            }
             return pending
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -96,12 +101,21 @@ struct PendingUploadStore: Sendable {
     func recordChoices(_ selected: Set<String>, for reviewed: [PendingUpload], scope: String?) throws {
         let current = try all()
         let byKey = Dictionary(uniqueKeysWithValues: current.map { ($0.choiceKey, $0) })
-        var choices = ((try? recoveryChoices()) ?? [:]).filter { byKey[$0.key] != nil }
+        var choices: [String: Choice] = [:]
+        for job in current {
+            if let approved = job.publicUploadApproved {
+                choices[job.choiceKey] = Choice(approved: approved, scope: job.approvalScope)
+            }
+        }
         for job in reviewed {
             guard byKey[job.choiceKey] == job else { throw MediaError.message("Pending uploads changed. Please retry.") }
             choices[job.choiceKey] = Choice(approved: selected.contains(job.id), scope: scope)
         }
         // Publish the whole decision before starting any network work.
+        try saveChoices(choices)
+    }
+
+    private func saveChoices(_ choices: [String: Choice]) throws {
         try JSONEncoder().encode(choices).write(to: choicesURL, options: .atomic)
     }
 
@@ -130,14 +144,9 @@ struct PendingUploadStore: Sendable {
                 guard job.id == folder.lastPathComponent else {
                     throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Upload ID differs from folder"))
                 }
-                if let choice = choices?[job.choiceKey] {
-                    job.publicUploadApproved = choice.approved
-                    job.approvalScope = choice.scope
-                } else if choices == nil {
-                    // A damaged ledger may have superseded a manifest approval.
-                    job.publicUploadApproved = nil
-                    job.approvalScope = nil
-                }
+                // Never fall back to an older manifest approval after a later decline.
+                job.publicUploadApproved = choices?[job.choiceKey]?.approved
+                job.approvalScope = choices?[job.choiceKey]?.scope
                 uploads.append(job)
             } catch let error as DecodingError {
                 decodingError = error
@@ -149,6 +158,9 @@ struct PendingUploadStore: Sendable {
 
     func remove(_ upload: PendingUpload) throws {
         try FileManager.default.removeItem(at: directory.appending(path: upload.id))
+        if var choices = try? recoveryChoices(), choices.removeValue(forKey: upload.choiceKey) != nil {
+            try? saveChoices(choices)
+        }
     }
 }
 
