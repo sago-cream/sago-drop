@@ -37,7 +37,9 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.applicationIconImage = AppResources.appIcon
-        let model = UploadModel()
+        let store = PendingUploadStore()
+        store.cleanUpInterruptedStaging()
+        let model = UploadModel(pendingUploads: store)
         uploadModel = model
 #if DEBUG
         if ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] != nil {

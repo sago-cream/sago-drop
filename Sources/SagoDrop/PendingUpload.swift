@@ -28,9 +28,25 @@ struct PendingUploadStore: Sendable {
             .appending(path: "Sago Drop/Pending Uploads", directoryHint: .isDirectory)
     }
 
+    func cleanUpInterruptedStaging(now: Date = Date()) {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys)
+        ) else { return }
+        for file in files where file.lastPathComponent.hasPrefix(".staging-") {
+            guard UUID(uuidString: String(file.lastPathComponent.dropFirst(".staging-".count))) != nil,
+                  let info = try? file.resourceValues(forKeys: keys),
+                  info.isDirectory == true, info.isSymbolicLink == false,
+                  let modified = info.contentModificationDate,
+                  now.timeIntervalSince(modified) > 86400 else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     func stage(_ source: URL, filename: String, baseURL: URL, publicUploadApproved: Bool? = nil) throws -> PendingUpload {
         let id = UUID().uuidString.lowercased()
-        let folder = directory.appending(path: id, directoryHint: .isDirectory)
+        let destination = directory.appending(path: id, directoryHint: .isDirectory)
+        let folder = directory.appending(path: ".staging-" + id, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         do {
             let fileURL = folder.appending(path: source.lastPathComponent)
@@ -40,10 +56,11 @@ struct PendingUploadStore: Sendable {
             defer { try? handle.close() }
             var hasher = SHA256()
             while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty { hasher.update(data: data) }
-            let pending = PendingUpload(id: id, fileURL: fileURL, filename: filename,
+            let pending = PendingUpload(id: id, fileURL: destination.appending(path: source.lastPathComponent), filename: filename,
                 sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined(), baseURL: baseURL, createdAt: Date(),
                 publicUploadApproved: publicUploadApproved)
             try JSONEncoder().encode(pending).write(to: folder.appending(path: "job.json"), options: .atomic)
+            try FileManager.default.moveItem(at: folder, to: destination)
             return pending
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -86,7 +103,7 @@ struct PendingUploadStore: Sendable {
         let choices = checkingPresence ? [:] : try recoveryChoices()
         var uploads: [PendingUpload] = []
         var decodingError: DecodingError?
-        for folder in folders {
+        for folder in folders where !folder.lastPathComponent.hasPrefix(".staging-") {
             let manifest = folder.appending(path: "job.json")
             guard FileManager.default.fileExists(atPath: manifest.path) else { continue }
             let data = try Data(contentsOf: manifest)
