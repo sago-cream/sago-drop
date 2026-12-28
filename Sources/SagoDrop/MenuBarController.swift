@@ -383,7 +383,7 @@ final class MenuBarController: NSObject, ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Upload as a Public Link?"
         alert.informativeText = fileCount == 1
-            ? "This file cannot fit your selected Discord limit at 720p or better. Sago Drop will upload it to Sago Media and copy a public link. Anyone with the link can view or download the file."
+            ? "Sago Drop couldn’t prepare this file as a Discord attachment. Sago Drop will upload it to Sago Media and copy a public link. Anyone with the link can view or download the file."
             : "Sago Drop will upload these files to Sago Media and copy public links. Anyone with a link can view or download its file."
         alert.alertStyle = .informational
         alert.icon = AppResources.appIcon

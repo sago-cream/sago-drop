@@ -344,3 +344,40 @@ private func createTestVideo(
     await writer.finishWriting()
     if let error = writer.error { throw error }
 }
+
+@MainActor
+@Test func mixedSelectionCannotSilentlyShareASubset() {
+    let model = UploadModel()
+    var notice: StatusNotice?
+    model.onStatus = { notice = $0 }
+    model.upload([URL(fileURLWithPath: "/fixture.png"), URL(fileURLWithPath: "/private.txt")])
+    #expect(!model.isUploading)
+    #expect(notice?.text.contains("Nothing was shared") == true)
+}
+
+@Test func changedSelectionRequiresReselection() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data("first".utf8).write(to: file)
+    let selection = try ShareSelection(file)
+    try selection.validate()
+    try Data("later".utf8).write(to: file, options: .atomic)
+    #expect(throws: MediaError.self) { try selection.validate() }
+}
+
+@Test func editsDuringStagingDoNotPublishAJob() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = PendingUploadStore(directory: root.appending(path: "queue"))
+    let source = root.appending(path: "a.png")
+    try Data("initial".utf8).write(to: source)
+    let selection = try ShareSelection(source)
+    #expect(throws: MediaError.self) {
+        try store.stage(source, filename: "a.png", baseURL: URL(string: "https://example.invalid")!) {
+            try Data("edited".utf8).write(to: source)
+            try selection.validate()
+        }
+    }
+    #expect(try !store.hasUploads())
+}

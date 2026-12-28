@@ -99,6 +99,33 @@ enum PublicUploadDisclosure {
     }
 }
 
+struct ShareSelection: Equatable {
+    let url: URL
+    private let modified: Date
+    private let size: UInt64
+    private let fileNumber: UInt64
+
+    init(_ url: URL) throws {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+              let date = attrs[.modificationDate] as? Date,
+              let bytes = attrs[.size] as? NSNumber,
+              let number = attrs[.systemFileNumber] as? NSNumber else {
+            throw MediaError.message("Choose regular media files to share.")
+        }
+        self.url = url
+        modified = date
+        size = bytes.uint64Value
+        fileNumber = number.uint64Value
+    }
+
+    func validate() throws {
+        guard try self == ShareSelection(url) else {
+            throw MediaError.message("\(url.lastPathComponent) changed after selection. Select it again to share.")
+        }
+    }
+}
+
 enum UploadProgressUpdate {
     case transferring(Double)
     case processing
@@ -202,13 +229,15 @@ final class UploadModel {
     }
 
     func upload(_ urls: [URL]) {
-        let urls = urls.filter { $0.isFileURL && supportedExtensions.contains($0.pathExtension.lowercased()) }
         guard !isBusy else { return }
-        guard !urls.isEmpty else {
-            reportAttention("Choose PNG, JPEG, GIF, WebP, MOV, or MP4 files")
+        guard accepts(urls) else {
+            reportAttention("Nothing was shared. Choose only PNG, JPEG, GIF, WebP, MOV, or MP4 files.")
             NSSound.beep()
             return
         }
+        let selections: [ShareSelection]
+        do { selections = try urls.map(ShareSelection.init) }
+        catch { reportAttention(error.localizedDescription); return }
         isUploading = true
         var bypassDiscordRouting = false
 #if DEBUG
@@ -231,6 +260,7 @@ final class UploadModel {
                     maximumBytes: discordUploadLimit.rawValue
                 ) {
                     do {
+                        try selections[0].validate()
                         try copyFile(prepared.url)
                         isUploading = false
                         let status = prepared.wasCompressed
@@ -257,17 +287,20 @@ final class UploadModel {
             var needsUpdate = false
             var completionStatus: String?
             var failureStatus: String?
-            for url in urls {
+            for selection in selections {
+                let url = selection.url
                 do {
+                    try selection.validate()
                     let isVideo = MediaPreparation.isVideo(url)
                     onMenuBarStateChange?(isVideo ? .converting : .uploading)
                     let prepared = try await MediaPreparation.prepare(url)
                     defer { prepared.cleanUp() }
+                    try selection.validate()
                     onMenuBarStateChange?(.uploading)
                     processingStartedAt = nil
                     onUploadProgressChange?(.transferring(0))
                     let pending = try pendingUploads.stage(
-                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true, approvalScope: scope
+                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true, approvalScope: scope, validateSource: selection.validate
                     )
                     let result = try await finishPending(pending) { [weak self] progress in
                         guard let self else { return }
