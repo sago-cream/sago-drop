@@ -482,7 +482,7 @@ final class UploadModel {
         }
     }
 
-    func resumePendingUploads(includeDeclined: Bool = false) {
+    func resumePendingUploads(userInitiated: Bool = false) {
         guard !isBusy else { return }
         let pending: [PendingUpload]
         do { pending = try pendingUploads.all() }
@@ -492,15 +492,18 @@ final class UploadModel {
         let scope = api.approvalScope
         var approved = Set(pending.filter { $0.canResume(scope: scope) }.map(\.id))
         var clipboardVersion = pasteboard.changeCount
+        let initiallyEmpty = pasteboard.types?.isEmpty ?? true
+        var selectedNow = Set<String>()
         let review = pending.filter {
-            !approved.contains($0.id) && (includeDeclined || $0.publicUploadApproved != false)
+            !approved.contains($0.id) && (userInitiated || $0.publicUploadApproved != false)
         }
         let expiredReview = Set(review.filter { $0.isExpired() }.map(\.id))
         if !review.isEmpty, let onReviewPendingUploads {
             let selected = onReviewPendingUploads(review)
             do {
                 try pendingUploads.recordChoices(selected, for: review, scope: scope)
-                approved.formUnion(review.map(\.id).filter(selected.contains))
+                selectedNow = selected.intersection(review.map(\.id))
+                approved.formUnion(selectedNow)
             } catch {
                 isUploading = false
                 reportAttention("Couldn’t save pending upload choices. Choose Retry Pending Uploads.")
@@ -511,6 +514,7 @@ final class UploadModel {
         onMenuBarStateChange?(.uploading)
         Task {
             var failed = false
+            var didCopy = false
             var completed = 0
             var needsUpdate = false
             for var upload in pending where approved.contains(upload.id) {
@@ -518,11 +522,21 @@ final class UploadModel {
                 do {
                     onUploadProgressChange?(.processing)
                     let result = try await finishPending(upload, reviewed: expiredReview.contains(upload.id)) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
-                    try copyCompletedLink(result.url, version: &clipboardVersion)
+                    // The clipboard may have changed while the app was closed.
+                    let explicit = userInitiated || selectedNow.contains(upload.id)
+                    let copyToEmpty = initiallyEmpty && selectedNow.isEmpty && pasteboard.changeCount == clipboardVersion
+                    if explicit || copyToEmpty {
+                        try copyCompletedLink(result.url, version: &clipboardVersion)
+                        didCopy = true
+                    }
                     try pendingUploads.remove(upload)
                     remember(result)
                     completed += 1
-                    report("Copied \(upload.filename)")
+                    if explicit || copyToEmpty {
+                        report("Copied \(upload.filename)")
+                    } else {
+                        report("Recovered \(upload.filename). Choose Copy in Recent Uploads to copy its link.")
+                    }
                 } catch {
                     failed = true
                     if case MediaError.updateRequired = error { needsUpdate = true; break }
@@ -536,7 +550,8 @@ final class UploadModel {
 #if DEBUG
             smokeLog("clipboard=\(pasteboard.string(forType: .string) ?? "")")
 #endif
-            onMenuBarStateChange?(failed ? .failure : .success)
+            let readyToPaste = didCopy && pasteboard.changeCount == clipboardVersion
+            onMenuBarStateChange?(failed ? .failure : (readyToPaste ? .success : .idle))
 #if DEBUG
             onSmokeTestComplete?(!failed)
 #endif

@@ -264,7 +264,7 @@ final class MenuBarController: NSObject, ObservableObject {
             let recentMenu = NSMenu(title: "Recent Uploads")
             for result in model.recent {
                 let title = URL(string: result.url)?.lastPathComponent.removingPercentEncoding ?? result.url
-                let item = actionItem(title, action: #selector(copyRecentLink))
+                let item = actionItem("Copy \(title)", action: #selector(copyRecentLink))
                 item.representedObject = result.url
                 recentMenu.addItem(item)
             }
@@ -377,7 +377,7 @@ final class MenuBarController: NSObject, ObservableObject {
         }
     }
 
-    @objc private func retryPendingUploads() { model.resumePendingUploads(includeDeclined: true) }
+    @objc private func retryPendingUploads() { model.resumePendingUploads(userInitiated: true) }
 
     private func presentPublicUploadDisclosure(fileCount: Int) -> Bool {
         let alert = NSAlert()
@@ -414,8 +414,8 @@ final class MenuBarController: NSObject, ObservableObject {
 
     @objc private func copyRecentLink(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? String else { return }
-        model.copy(url)
-        model.report("Copied link")
+        if model.copy(url) { model.report("Copied link") }
+        else { model.reportAttention("Couldn’t copy the link.") }
     }
 
     @objc private func signIn() {

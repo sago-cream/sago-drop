@@ -86,9 +86,13 @@ uploads remain available under **Recent Uploads**.
 
 ## Reliable Uploads and Updates
 
-Public uploads are saved as jobs before server processing begins. Sago Drop stays
-on **Finishing…** until the public link is available and copied. The checkmark
-means you can paste and send. Approved jobs resume when the app reopens.
+Public uploads are saved as jobs before server processing begins. The checkmark
+means the public link is ready to paste. Approved jobs resume when the app reopens.
+Automatic recovery leaves an occupied clipboard alone. Choose **Recent Uploads**
+and **Copy** next to the file to copy its link. Recovery can copy into an empty,
+unchanged clipboard. Choosing **Retry Pending Uploads** or approving a file in
+the review dialog still requests a copy unless the clipboard changes while you wait.
+
 For pending files from earlier versions, select the files you want to share in
 **Review Pending Uploads**. Unchecked files stay paused across restarts, even
 if you share other files. Choose **Retry Pending Uploads** to review them
