@@ -11,6 +11,20 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 
+class SignatureTests(unittest.TestCase):
+    def test_requirement_is_inline_and_checks_developer_id_and_team(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mod, "run") as command:
+            app = Path(tmp)
+            (app / "Contents").mkdir()
+            (app / "Contents/Info.plist").write_bytes(mod.plistlib.dumps({"CFBundleShortVersionString": "1.2.3"}))
+            mod.verify_app(app, "1.2.3", "TEAM123")
+            command.assert_called_once_with([
+                "codesign", "--verify", "--deep", "--strict",
+                '-R=anchor apple generic and certificate leaf[subject.OU] = "TEAM123" '
+                'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists', str(app),
+            ])
+
+
 class NotaryStateTests(unittest.TestCase):
     def test_only_exact_signed_candidate_can_resume(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/app"}):

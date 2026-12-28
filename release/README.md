@@ -18,8 +18,11 @@ For notarization, the verified candidate workflow accepts either the existing Ap
 ### v0.12.0 recovery
 
 Run 52332734864 stopped before packaging because macOS Bash rejected an empty
-array. It produced no submission or archive. The signing environment requires
-a tag. Create the lightweight tag `v0.12.0-recovery.1` once at the reviewed main
+array. Recovery run 52335726629 signed an archive but failed the codesign
+requirement check before submission. It has no notarization state to resume.
+Keep the first recovery tag unchanged. Use the corrected notary controller
+with the original application and packaging scripts. The signing environment requires
+a tag. Create the lightweight tag `v0.12.0-recovery.2` once at the reviewed main
 revision. Dispatch `release-candidate.yml` from that recovery tag with
 `tag=v0.12.0`. Resume from the same recovery tag if necessary. Publish from
 main at the identical revision. Never move either tag. The workflow

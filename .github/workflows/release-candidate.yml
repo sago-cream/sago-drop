@@ -35,6 +35,8 @@ jobs:
         run: |
           python3 scripts/release-control.py check-tag "$RELEASE_TAG"
           git switch --detach "refs/tags/$RELEASE_TAG"
+          # Use the reviewed notary controller with the original app and packaging scripts.
+          git restore --source="$GITHUB_SHA" --worktree -- scripts/desktop-notary.py scripts/test-desktop-notary.py
       - name: Validate resume provenance
         if: inputs.resume_run_id != ''
         run: |
@@ -126,6 +128,7 @@ jobs:
           ASSETS: ${{ steps.package.outputs.assets }}
         run: |
           set -euo pipefail
+          git restore --worktree -- scripts/desktop-notary.py scripts/test-desktop-notary.py
           git switch --detach "$GITHUB_SHA"
           python3 scripts/release-control.py check-tag "$RELEASE_TAG"
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

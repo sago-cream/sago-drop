@@ -81,7 +81,7 @@ class ReleaseControlTests(unittest.TestCase):
             if args[1] == "rev-parse":
                 return workflow
             if args[1] == "ls-remote":
-                return f"{remote}\trefs/tags/v0.12.0-recovery.1"
+                return f"{remote}\trefs/tags/v0.12.0-recovery.2"
             if args[1] == "merge-base":
                 return ""
             self.assertEqual(args[1], "diff")
