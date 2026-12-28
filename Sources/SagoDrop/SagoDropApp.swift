@@ -291,7 +291,7 @@ final class UploadModel {
             }
 
             let scope = api.approvalScope
-            var completed = 0
+            var completed: [String] = []
             var needsUpdate = false
             var completionStatus: String?
             var failureStatus: String?
@@ -333,7 +333,7 @@ final class UploadModel {
                     try copyCompletedLink(result.url, version: &clipboardVersion)
                     try pendingUploads.remove(pending)
                     remember(result)
-                    completed += 1
+                    completed.append(result.url)
 #if DEBUG
                     smokeLog("clipboard=\(pasteboard.string(forType: .string) ?? "")")
 #endif
@@ -422,9 +422,9 @@ final class UploadModel {
         }
     }
 
-    func savePartialLinks(_ count: Int, scope: String?) {
-        guard count > 0, let scope else { return }
-        let links = SavedLinks(scope: scope, savedAt: Date(), urls: recent.prefix(count).map(\.url))
+    func savePartialLinks(_ completed: [String], scope: String?) {
+        guard !completed.isEmpty, let scope else { return }
+        let links = SavedLinks(scope: scope, savedAt: Date(), urls: Array(completed.suffix(5).reversed()))
         do {
             try writeLinks(links, to: partialLinksURL)
         } catch {
@@ -611,7 +611,7 @@ final class UploadModel {
         Task {
             var failed = false
             var didCopy = false
-            var completed = 0
+            var completed: [String] = []
             var needsUpdate = false
             for var upload in pending where approved.contains(upload.id) {
                 upload.approvalScope = scope
@@ -625,7 +625,7 @@ final class UploadModel {
                         try copyCompletedLink(result.url, version: &clipboardVersion)
                         didCopy = true
                         remember(result)
-                        completed += 1
+                        completed.append(result.url)
                     } else {
                         try saveRecoveredLink(result.url, scope: scope)
                     }

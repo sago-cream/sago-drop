@@ -202,10 +202,10 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     let store = PendingUploadStore(directory: root)
     let api = MediaAPI(uploadToken: { "first-fixture" })
     let model = UploadModel(pendingUploads: store, api: api)
-    for name in ["old", "a", "b"] {
+    for name in ["a", "b", "older-link-copied-during-upload"] {
         model.remember(UploadResult(url: name, markdown: name, previewUrl: nil))
     }
-    model.savePartialLinks(2, scope: api.approvalScope)
+    model.savePartialLinks(["a", "b"], scope: api.approvalScope)
     let file = root.appending(path: "partial-links.json")
     let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
     #expect(attributes[.posixPermissions] as? Int == 0o600)
@@ -256,7 +256,6 @@ private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
     defer { session.invalidateAndCancel() }
     let api = MediaAPI(baseURL: URL(string: "https://mock.invalid")!, session: session, uploadToken: { "fixture" })
     let store = PendingUploadStore(directory: root.appending(path: "pending"))
-
 
     enum Mode { case automatic, retry, review, empty, changed, batch }
     for mode in [Mode.automatic, .retry, .review, .empty, .changed, .batch] {
