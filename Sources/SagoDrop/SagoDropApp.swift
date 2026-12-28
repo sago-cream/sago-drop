@@ -435,9 +435,18 @@ final class UploadModel {
 
     func restorePartialLinks(now: Date = Date()) {
         guard FileManager.default.fileExists(atPath: partialLinksURL.path) else { return }
-        guard let data = try? Data(contentsOf: partialLinksURL),
-              let links = try? JSONDecoder().decode(PartialLinks.self, from: data),
-              now.timeIntervalSince(links.savedAt) < 7 * 86400 else {
+        let lifetime: TimeInterval = 7 * 86400
+        let data = try? Data(contentsOf: partialLinksURL)
+        if data == nil {
+            // A temporary read failure must not discard recent links.
+            guard let modified = try? partialLinksURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(modified) >= lifetime else {
+                reportAttention("Couldn’t read saved links. Sago Drop will try again next launch.")
+                return
+            }
+        }
+        guard let data, let links = try? JSONDecoder().decode(PartialLinks.self, from: data),
+              now.timeIntervalSince(links.savedAt) < lifetime else {
             do { try clearPartialLinks() }
             catch { reportAttention("Couldn’t remove saved links from \(partialLinksURL.path).") }
             return
