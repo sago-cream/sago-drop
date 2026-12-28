@@ -620,7 +620,9 @@ final class UploadModel {
                     let result = try await finishPending(upload, reviewed: expiredReview.contains(upload.id)) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
                     // The clipboard may have changed while the app was closed.
                     let explicit = userInitiated || selectedNow.contains(upload.id)
-                    let copyToEmpty = initiallyEmpty && approved.count == 1 && pasteboard.changeCount == clipboardVersion
+                    // The current pasteboard owner can add data without changing changeCount.
+                    let copyToEmpty = initiallyEmpty && approved.count == 1
+                        && pasteboard.types?.isEmpty == true && pasteboard.changeCount == clipboardVersion
                     if explicit || copyToEmpty {
                         try copyCompletedLink(result.url, version: &clipboardVersion)
                         didCopy = true
