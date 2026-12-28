@@ -159,6 +159,11 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     #expect(job.canResume(scope: first.approvalScope, now: expiry.addingTimeInterval(-1)))
     #expect(!job.canResume(scope: first.approvalScope, now: expiry))
     #expect(!job.canResume(scope: second.approvalScope))
+    // Time passed while earlier jobs were being processed.
+    #expect(throws: MediaError.self) {
+        try MediaAPI.validateResubmission(job, reviewed: false, now: expiry)
+    }
+    try MediaAPI.validateResubmission(job, reviewed: true, now: expiry)
     let model = UploadModel(pendingUploads: store, api: second)
     var reviewed: [String] = []
     model.onReviewPendingUploads = { reviewed = $0.map(\.id); return [] }

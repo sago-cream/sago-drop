@@ -85,7 +85,13 @@ struct MediaAPI {
         return name
     }
 
-    func finish(_ pending: PendingUpload, receivingTimeout: Duration = .seconds(60), onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
+    static func validateResubmission(_ job: PendingUpload, reviewed: Bool, now: Date = Date()) throws {
+        guard reviewed || !job.isExpired(now: now) else {
+            throw MediaError.message("Review this week-old upload in Retry Pending Uploads before sending it again.")
+        }
+    }
+
+    func finish(_ pending: PendingUpload, reviewed: Bool = false, receivingTimeout: Duration = .seconds(60), onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
         guard pending.baseURL == baseURL else { throw MediaError.message("This upload belongs to a different media server") }
         guard let token = try uploadToken() else { throw MediaError.message("Connect to GitHub to finish your upload") }
         guard pending.approvalScope == Self.scope(token) else {
@@ -104,6 +110,10 @@ struct MediaAPI {
                 let (data, response) = try await session.data(for: statusRequest)
                 var job: UploadJob
                 if (response as? HTTPURLResponse)?.statusCode == 404 {
+                    try Self.validateResubmission(pending, reviewed: reviewed)
+                    guard FileManager.default.fileExists(atPath: pending.fileURL.deletingLastPathComponent().appending(path: "job.json").path) else {
+                        throw MediaError.message("The pending upload was removed.")
+                    }
                     var request = URLRequest(url: endpoint("v1/upload-jobs"), timeoutInterval: 60)
                     request.httpMethod = "POST"
                     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

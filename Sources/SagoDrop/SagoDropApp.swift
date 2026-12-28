@@ -371,8 +371,8 @@ final class UploadModel {
         return pasteboard.setString(value, forType: .string)
     }
 
-    private func finishPending(_ pending: PendingUpload, onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
-        do { return try await api.finish(pending, onProgress: onProgress) }
+    private func finishPending(_ pending: PendingUpload, reviewed: Bool = false, onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
+        do { return try await api.finish(pending, reviewed: reviewed, onProgress: onProgress) }
         catch let error as MediaError {
             if case .jobFailed = error { try pendingUploads.remove(pending) }
             throw error
@@ -391,6 +391,7 @@ final class UploadModel {
         let review = pending.filter {
             !approved.contains($0.id) && (includeDeclined || $0.publicUploadApproved != false)
         }
+        let expiredReview = Set(review.filter { $0.isExpired() }.map(\.id))
         if !review.isEmpty, let onReviewPendingUploads {
             let selected = onReviewPendingUploads(review)
             do {
@@ -411,7 +412,7 @@ final class UploadModel {
                 upload.approvalScope = scope
                 do {
                     onUploadProgressChange?(.processing)
-                    let result = try await finishPending(upload) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
+                    let result = try await finishPending(upload, reviewed: expiredReview.contains(upload.id)) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
                     guard copy(result.url) else { throw MediaError.message("Couldn’t copy the link. Choose Retry Pending Uploads.") }
                     try pendingUploads.remove(upload)
                     remember(result)

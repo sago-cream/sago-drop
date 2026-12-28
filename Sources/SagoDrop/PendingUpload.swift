@@ -13,9 +13,11 @@ struct PendingUpload: Codable, Sendable, Equatable {
 
     var approvalScope: String?
 
+    func isExpired(now: Date = Date()) -> Bool { now.timeIntervalSince(createdAt) >= 7 * 86400 }
+
     func canResume(scope: String?, now: Date = Date()) -> Bool {
         publicUploadApproved == true && scope != nil && approvalScope == scope &&
-            now.timeIntervalSince(createdAt) < 7 * 86400
+            !isExpired(now: now)
     }
 
     fileprivate var choiceKey: String { "\(id):\(sha256)" }
