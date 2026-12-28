@@ -217,6 +217,9 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     #expect(restored.recent.map(\.url) == ["b", "a"])
     restored.restorePartialLinks(now: Date().addingTimeInterval(8 * 86400))
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    try Data("{".utf8).write(to: file)
+    restored.restorePartialLinks()
+    #expect(!FileManager.default.fileExists(atPath: file.path))
     try restored.clearPartialLinks()
     try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
     #expect(throws: POSIXError.self) { try restored.clearPartialLinks() }

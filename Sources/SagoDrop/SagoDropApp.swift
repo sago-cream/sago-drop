@@ -434,11 +434,12 @@ final class UploadModel {
     }
 
     func restorePartialLinks(now: Date = Date()) {
+        guard FileManager.default.fileExists(atPath: partialLinksURL.path) else { return }
         guard let data = try? Data(contentsOf: partialLinksURL),
-              let links = try? JSONDecoder().decode(PartialLinks.self, from: data) else { return }
-        guard now.timeIntervalSince(links.savedAt) < 7 * 86400 else {
+              let links = try? JSONDecoder().decode(PartialLinks.self, from: data),
+              now.timeIntervalSince(links.savedAt) < 7 * 86400 else {
             do { try clearPartialLinks() }
-            catch { reportAttention("Couldn’t remove expired links from \(partialLinksURL.path).") }
+            catch { reportAttention("Couldn’t remove saved links from \(partialLinksURL.path).") }
             return
         }
         guard links.scope == api.approvalScope else { return }
