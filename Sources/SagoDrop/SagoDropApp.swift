@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Security
 import SwiftUI
 import UniformTypeIdentifiers
@@ -408,16 +409,25 @@ final class UploadModel {
     private var partialLinksURL: URL { pendingUploads.directory.appending(path: "partial-links.json") }
 
     func clearPartialLinks() throws {
-        do { try FileManager.default.removeItem(at: partialLinksURL) }
-        catch let error as CocoaError where error.code == .fileNoSuchFile { }
+        if unlink(partialLinksURL.path) != 0, errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     func savePartialLinks(_ count: Int, scope: String?) {
         guard count > 0, let scope else { return }
         let links = PartialLinks(scope: scope, savedAt: Date(), urls: recent.prefix(count).map(\.url))
         do {
-            try JSONEncoder().encode(links).write(to: partialLinksURL, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: partialLinksURL.path)
+            let scratch = pendingUploads.directory.appending(path: ".staging-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let file = scratch.appending(path: "links.json")
+            let data = try JSONEncoder().encode(links)
+            guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]),
+                  rename(file.path, partialLinksURL.path) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
         } catch {
             reportAttention("Copy successful links from Recent Uploads before quitting. They couldn’t be saved.")
         }

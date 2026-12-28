@@ -206,6 +206,9 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
         model.remember(UploadResult(url: name, markdown: name, previewUrl: nil))
     }
     model.savePartialLinks(2, scope: api.approvalScope)
+    let file = root.appending(path: "partial-links.json")
+    let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+    #expect(attributes[.posixPermissions] as? Int == 0o600)
     let switched = UploadModel(pendingUploads: store, api: MediaAPI(uploadToken: { "other-fixture" }))
     switched.restorePartialLinks()
     #expect(switched.recent.isEmpty)
@@ -214,4 +217,8 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     #expect(restored.recent.map(\.url) == ["b", "a"])
     restored.restorePartialLinks(now: Date().addingTimeInterval(8 * 86400))
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    try restored.clearPartialLinks()
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    #expect(throws: POSIXError.self) { try restored.clearPartialLinks() }
+    #expect(FileManager.default.fileExists(atPath: file.path))
 }
