@@ -402,12 +402,14 @@ final class AutoUpdateStore {
     private(set) var status = AutoUpdateStatus.idle
     var onError: ((String) -> Void)?
 
+    private let model: UploadModel
     private let client: GitHubReleaseUpdateClient
     private let defaults: UserDefaults
     private var automaticCheckTask: Task<Void, Never>?
     private var resetTask: Task<Void, Never>?
 
-    init(client: GitHubReleaseUpdateClient = GitHubReleaseUpdateClient(), defaults: UserDefaults = .standard) {
+    init(model: UploadModel, client: GitHubReleaseUpdateClient = GitHubReleaseUpdateClient(), defaults: UserDefaults = .standard) {
+        self.model = model
         self.client = client
         self.defaults = defaults
     }
@@ -487,9 +489,11 @@ final class AutoUpdateStore {
         do {
             let update = try await client.downloadAndStage(candidate)
             staged = update
-            status = .installing(candidate)
-            try await client.scheduleReplacement(with: update)
-            NSApp.terminate(nil)
+            try await model.withAppReplacement {
+                status = .installing(candidate)
+                try await client.scheduleReplacement(with: update)
+                NSApp.terminate(nil)
+            }
         } catch {
             if let staged { try? FileManager.default.removeItem(at: staged.stagingDirectory) }
             status = .updateAvailable(candidate)

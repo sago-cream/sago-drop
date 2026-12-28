@@ -23,10 +23,23 @@ struct SagoDropApp: App {
 final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
 
+    private weak var uploadModel: UploadModel?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard uploadModel?.isUploading == true else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Quit while sharing is in progress?"
+        alert.informativeText = "Files that haven’t been queued yet will need to be selected again."
+        alert.addButton(withTitle: "Keep Working")
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.applicationIconImage = AppResources.appIcon
         MediaPreparation.cleanUpDiscordCache()
         let model = UploadModel()
+        uploadModel = model
         menuBarController = MenuBarController(model: model)
         model.resumePendingUploads()
 #if DEBUG
@@ -85,6 +98,18 @@ final class UploadModel {
     private static let discordUploadLimitKey = "discordUploadLimit"
 
     var isUploading = false
+    private var replacingApp = false
+    var isBusy: Bool { isUploading || replacingApp }
+
+    func withAppReplacement(_ install: @MainActor () async throws -> Void) async throws {
+        guard !isBusy else {
+            throw MediaError.message("Sharing is in progress. Choose Update Available again when sharing finishes.")
+        }
+        replacingApp = true
+        defer { replacingApp = false }
+        try await install()
+    }
+
     private(set) var recent: [UploadResult] = []
     var onMenuBarStateChange: ((MenuBarState) -> Void)?
     var onStatus: ((StatusNotice) -> Void)?
@@ -118,13 +143,13 @@ final class UploadModel {
     private var processingStartedAt: Date?
 
     func accepts(_ urls: [URL]) -> Bool {
-        !isUploading && !urls.isEmpty && urls.allSatisfy {
+        !isBusy && !urls.isEmpty && urls.allSatisfy {
             $0.isFileURL && supportedExtensions.contains($0.pathExtension.lowercased())
         }
     }
 
     func chooseFiles() {
-        guard !isUploading else { return }
+        guard !isBusy else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
@@ -135,7 +160,7 @@ final class UploadModel {
     }
 
     func uploadCopiedFiles() {
-        guard !isUploading else { return }
+        guard !isBusy else { return }
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
         let urls = (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: options) as? [NSURL])?
             .map { $0 as URL } ?? []
@@ -148,7 +173,7 @@ final class UploadModel {
     }
 
     func downloadClipboard() {
-        guard !isUploading else { return }
+        guard !isBusy else { return }
         do {
             guard let url = try ClipboardFile.create() else {
                 reportAttention("Clipboard is empty or unsupported")
@@ -164,7 +189,7 @@ final class UploadModel {
 
     func upload(_ urls: [URL]) {
         let urls = urls.filter { $0.isFileURL && supportedExtensions.contains($0.pathExtension.lowercased()) }
-        guard !isUploading else { return }
+        guard !isBusy else { return }
         guard !urls.isEmpty else {
             reportAttention("Choose PNG, JPEG, GIF, WebP, MOV, or MP4 files")
             NSSound.beep()
@@ -282,7 +307,7 @@ final class UploadModel {
     }
 
     func login() {
-        guard !isUploading else { return }
+        guard !isBusy else { return }
         isUploading = true
         Task {
             do {
@@ -300,7 +325,7 @@ final class UploadModel {
     }
 
     func logout() {
-        guard !isUploading else { return }
+        guard !isBusy else { return }
         do {
             try Keychain.delete()
             report("Signed out")
@@ -338,7 +363,7 @@ final class UploadModel {
     }
 
     func resumePendingUploads(includeDeclined: Bool = false) {
-        guard !isUploading else { return }
+        guard !isBusy else { return }
         let pending: [PendingUpload]
         do { pending = try pendingUploads.all() }
         catch { reportAttention("Couldn’t restore pending uploads"); return }
@@ -363,6 +388,7 @@ final class UploadModel {
         onMenuBarStateChange?(.uploading)
         Task {
             var failed = false
+            var needsUpdate = false
             for upload in pending where approved.contains(upload.id) {
                 do {
                     onUploadProgressChange?(.processing)
@@ -373,11 +399,12 @@ final class UploadModel {
                     report("Copied \(upload.filename)")
                 } catch {
                     failed = true
-                    if case MediaError.updateRequired = error { onUpdateRequired?() }
+                    if case MediaError.updateRequired = error { needsUpdate = true; break }
                     else { reportAttention(error.localizedDescription) }
                 }
             }
             isUploading = false
+            if needsUpdate { onUpdateRequired?() }
             onUploadProgressChange?(nil)
 #if DEBUG
             smokeLog("clipboard=\(NSPasteboard.general.string(forType: .string) ?? "")")

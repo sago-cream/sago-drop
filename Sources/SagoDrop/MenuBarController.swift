@@ -51,7 +51,7 @@ final class MenuBarController: NSObject, ObservableObject {
     @Published private(set) var failureEffectTrigger = 0
 
     private let model: UploadModel
-    private let autoUpdateStore = AutoUpdateStore()
+    private let autoUpdateStore: AutoUpdateStore
     private lazy var onboardingWindowController = OnboardingWindowController()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
@@ -66,6 +66,7 @@ final class MenuBarController: NSObject, ObservableObject {
 
     init(model: UploadModel) {
         self.model = model
+        autoUpdateStore = AutoUpdateStore(model: model)
         super.init()
 
         menu.delegate = self
@@ -246,15 +247,15 @@ final class MenuBarController: NSObject, ObservableObject {
             "Share Copied Files",
             action: #selector(uploadCopiedFiles),
             keyEquivalent: "v",
-            enabled: !model.isUploading
+            enabled: !model.isBusy
         ))
-        menu.addItem(actionItem("Share Files…", action: #selector(chooseFiles), keyEquivalent: "o", enabled: !model.isUploading))
+        menu.addItem(actionItem("Share Files…", action: #selector(chooseFiles), keyEquivalent: "o", enabled: !model.isBusy))
         menu.addItem(actionItem(
             "Save Clipboard",
             action: #selector(downloadClipboard),
             keyEquivalent: "v",
             modifiers: [.command, .option],
-            enabled: !model.isUploading
+            enabled: !model.isBusy
         ))
 
         if !model.recent.isEmpty {
@@ -272,7 +273,7 @@ final class MenuBarController: NSObject, ObservableObject {
         }
 
         if model.hasPendingUploads {
-            menu.addItem(actionItem("Retry Pending Uploads", action: #selector(retryPendingUploads), enabled: !model.isUploading))
+            menu.addItem(actionItem("Retry Pending Uploads", action: #selector(retryPendingUploads), enabled: !model.isBusy))
         }
         menu.addItem(.separator())
         let discordLimitItem = NSMenuItem(title: "Discord Upload Limit", action: nil, keyEquivalent: "")
@@ -281,7 +282,7 @@ final class MenuBarController: NSObject, ObservableObject {
             let item = actionItem(
                 limit.title,
                 action: #selector(selectDiscordUploadLimit),
-                enabled: !model.isUploading
+                enabled: !model.isBusy
             )
             item.representedObject = NSNumber(value: limit.rawValue)
             item.state = model.discordUploadLimit == limit ? .on : .off
@@ -291,9 +292,9 @@ final class MenuBarController: NSObject, ObservableObject {
         menu.addItem(discordLimitItem)
 
         if model.isSignedIn {
-            menu.addItem(actionItem("Disconnect GitHub", action: #selector(signOut), enabled: !model.isUploading))
+            menu.addItem(actionItem("Disconnect GitHub", action: #selector(signOut), enabled: !model.isBusy))
         } else {
-            menu.addItem(actionItem("Connect to GitHub…", action: #selector(signIn), enabled: !model.isUploading))
+            menu.addItem(actionItem("Connect to GitHub…", action: #selector(signIn), enabled: !model.isBusy))
         }
 
         let openAtLoginItem = actionItem("Open at Login", action: #selector(toggleOpenAtLogin))
@@ -304,7 +305,7 @@ final class MenuBarController: NSObject, ObservableObject {
             menu.addItem(actionItem(
                 autoUpdateStore.status.menuTitle,
                 action: #selector(activateAutoUpdate),
-                enabled: autoUpdateStore.status.canActivate && !model.isUploading
+                enabled: autoUpdateStore.status.canActivate && !model.isBusy
             ))
         }
         menu.addItem(.separator())
