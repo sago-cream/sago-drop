@@ -202,10 +202,10 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     let store = PendingUploadStore(directory: root)
     let api = MediaAPI(uploadToken: { "first-fixture" })
     let model = UploadModel(pendingUploads: store, api: api)
-    for name in ["old", "a", "b"] {
+    for name in ["a", "b", "older-link-copied-during-upload"] {
         model.remember(UploadResult(url: name, markdown: name, previewUrl: nil))
     }
-    model.savePartialLinks(2, scope: api.approvalScope)
+    model.savePartialLinks(["a", "b"], scope: api.approvalScope)
     let file = root.appending(path: "partial-links.json")
     let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
     #expect(attributes[.posixPermissions] as? Int == 0o600)
@@ -224,4 +224,116 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
     #expect(throws: POSIXError.self) { try restored.clearPartialLinks() }
     #expect(FileManager.default.fileExists(atPath: file.path))
+}
+
+private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if request.httpMethod == "GET" {
+            let result = #"{"id":"\#(url.lastPathComponent)","status":"ready","result":{"url":"https://mock.invalid/\#(url.lastPathComponent).png","markdown":"file"}}"#
+            client?.urlProtocol(self, didLoad: Data(result.utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+@Test func recoveryPreservesPriorCopiesUnlessSharingWasRequestedAgain() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let source = root.appending(path: "file.png")
+    try Data("fixture".utf8).write(to: source)
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ReadyRecoveryTransport.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    let api = MediaAPI(baseURL: URL(string: "https://mock.invalid")!, session: session, uploadToken: { "fixture" })
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+
+    enum Mode { case automatic, retry, review, empty, changed, batch }
+    for mode in [Mode.automatic, .retry, .review, .empty, .changed, .batch] {
+        let job = try store.stage(source, filename: "file.png", baseURL: api.baseURL,
+                                  publicUploadApproved: mode == .review ? nil : true, approvalScope: api.approvalScope)
+        var expected = Set(["https://mock.invalid/\(job.id).png"])
+        if mode == .batch {
+            for _ in 1...5 {
+                let extra = try store.stage(source, filename: "file.png", baseURL: api.baseURL,
+                                            publicUploadApproved: true, approvalScope: api.approvalScope)
+                expected.insert("https://mock.invalid/\(extra.id).png")
+            }
+        }
+        let model = UploadModel(pendingUploads: store, api: api)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        model.pasteboard = board
+        if mode != .empty && mode != .changed {
+            try #require(board.setString("copied while closed", forType: .string))
+        }
+        let version = board.changeCount
+        var states: [MenuBarState] = []
+        model.onMenuBarStateChange = { states.append($0) }
+        model.onReviewPendingUploads = { _ in [job.id] }
+        model.resumePendingUploads(userInitiated: mode == .retry)
+        if mode == .changed { try #require(board.setString("newer", forType: .string)) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.isUploading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(!model.isUploading)
+        #expect(try store.all().isEmpty)
+        #expect(Set(model.recentLinks) == expected)
+        if mode == .automatic || mode == .changed || mode == .batch {
+            if mode != .changed { #expect(board.changeCount == version) }
+            #expect(board.string(forType: .string) == (mode == .changed ? "newer" : "copied while closed"))
+            #expect(!states.contains(.success))
+            #expect(states.last == .idle)
+            let other = UploadModel(pendingUploads: store, api: MediaAPI(uploadToken: { "other" }))
+            other.restoreRecoveredLinks()
+            #expect(other.recentLinks.isEmpty)
+            let relaunched = UploadModel(pendingUploads: store, api: api)
+            relaunched.pasteboard = board
+            relaunched.restoreRecoveredLinks()
+            #expect(Set(relaunched.recentLinks) == expected)
+            for link in expected {
+                relaunched.copyRecentLink(link)
+                #expect(board.string(forType: .string) == link)
+            }
+            let delivered = UploadModel(pendingUploads: store, api: api)
+            delivered.restoreRecoveredLinks()
+            #expect(delivered.recentLinks.isEmpty)
+        } else {
+            #expect(states.last == .success)
+            #expect(board.string(forType: .string) == "https://mock.invalid/\(job.id).png")
+        }
+    }
+}
+
+@MainActor
+@Test func recoveredLinksExpireIndividuallyAndStopAtCapacity() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = PendingUploadStore(directory: root)
+    let api = MediaAPI(uploadToken: { "fixture" })
+    let model = UploadModel(pendingUploads: store, api: api)
+    let now = Date()
+    try model.saveRecoveredLink("old", scope: api.approvalScope, now: now.addingTimeInterval(-6 * 86400))
+    for i in 1...49 {
+        try model.saveRecoveredLink("link-\(i)", scope: api.approvalScope, now: now)
+    }
+    let file = root.appending(path: "recovered-links.json")
+    let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+    #expect(attrs[.posixPermissions] as? Int == 0o600)
+    #expect(throws: MediaError.self) { try model.saveRecoveredLink("extra", scope: api.approvalScope, now: now) }
+    model.restoreRecoveredLinks(now: now.addingTimeInterval(86400))
+    #expect(model.recentLinks.count == 49)
+    #expect(!model.recentLinks.contains("old"))
+    model.restoreRecoveredLinks(now: now.addingTimeInterval(7 * 86400))
+    #expect(model.recentLinks.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: file.path))
 }

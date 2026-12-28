@@ -66,7 +66,7 @@ import Testing
     }
 
     model.resumePendingUploads()
-    model.resumePendingUploads(includeDeclined: true)
+    model.resumePendingUploads(userInitiated: true)
 
     #expect(prompts == [1, 1])
     #expect(!model.isUploading)

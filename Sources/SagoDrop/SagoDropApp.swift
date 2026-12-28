@@ -53,6 +53,7 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
 #endif
         menuBarController = MenuBarController(model: model)
         model.restorePartialLinks()
+        model.restoreRecoveredLinks()
         model.resumePendingUploads()
 #if DEBUG
         if let testFile = ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] {
@@ -290,7 +291,7 @@ final class UploadModel {
             }
 
             let scope = api.approvalScope
-            var completed = 0
+            var completed: [String] = []
             var needsUpdate = false
             var completionStatus: String?
             var failureStatus: String?
@@ -332,7 +333,7 @@ final class UploadModel {
                     try copyCompletedLink(result.url, version: &clipboardVersion)
                     try pendingUploads.remove(pending)
                     remember(result)
-                    completed += 1
+                    completed.append(result.url)
 #if DEBUG
                     smokeLog("clipboard=\(pasteboard.string(forType: .string) ?? "")")
 #endif
@@ -388,11 +389,16 @@ final class UploadModel {
         do {
             try Keychain.delete()
             recent.removeAll()
-            do {
-                try clearPartialLinks()
+            recoveredLinks.removeAll()
+            var cleanupFailed = false
+            for file in [recoveredLinksURL, partialLinksURL] {
+                do { try removeSavedLinks(at: file) }
+                catch { cleanupFailed = true }
+            }
+            if cleanupFailed {
+                reportAttention("Signed out, but saved links couldn’t be removed from \(pendingUploads.directory.path).")
+            } else {
                 report("Signed out")
-            } catch {
-                reportAttention("Signed out, but saved links couldn’t be removed from \(partialLinksURL.path).")
             }
         } catch {
             reportAttention(error.localizedDescription)
@@ -400,7 +406,7 @@ final class UploadModel {
         }
     }
 
-    private struct PartialLinks: Codable {
+    private struct SavedLinks: Codable {
         let scope: String
         let savedAt: Date
         let urls: [String]
@@ -408,29 +414,119 @@ final class UploadModel {
 
     private var partialLinksURL: URL { pendingUploads.directory.appending(path: "partial-links.json") }
 
-    func clearPartialLinks() throws {
-        if unlink(partialLinksURL.path) != 0, errno != ENOENT {
+    func clearPartialLinks() throws { try removeSavedLinks(at: partialLinksURL) }
+
+    private func removeSavedLinks(at file: URL) throws {
+        if unlink(file.path) != 0, errno != ENOENT {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 
-    func savePartialLinks(_ count: Int, scope: String?) {
-        guard count > 0, let scope else { return }
-        let links = PartialLinks(scope: scope, savedAt: Date(), urls: recent.prefix(count).map(\.url))
+    func savePartialLinks(_ completed: [String], scope: String?) {
+        guard !completed.isEmpty, let scope else { return }
+        let links = SavedLinks(scope: scope, savedAt: Date(), urls: Array(completed.suffix(5).reversed()))
         do {
-            let scratch = pendingUploads.directory.appending(path: ".staging-" + UUID().uuidString)
-            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
-                                                    attributes: [.posixPermissions: 0o700])
-            defer { try? FileManager.default.removeItem(at: scratch) }
-            let file = scratch.appending(path: "links.json")
-            let data = try JSONEncoder().encode(links)
-            guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]),
-                  rename(file.path, partialLinksURL.path) == 0 else {
-                throw CocoaError(.fileWriteUnknown)
-            }
+            try writeLinks(links, to: partialLinksURL)
         } catch {
             reportAttention("Copy successful links from Recent Uploads before quitting. They couldn’t be saved.")
         }
+    }
+
+    private func writeLinks(_ links: some Encodable, to destination: URL) throws {
+        let scratch = pendingUploads.directory.appending(path: ".staging-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let file = scratch.appending(path: "links.json")
+        let data = try JSONEncoder().encode(links)
+        guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]),
+              rename(file.path, destination.path) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    private struct RecoveredLink: Codable {
+        let scope: String
+        let savedAt: Date
+        let url: String
+    }
+
+    private var recoveredLinksURL: URL { pendingUploads.directory.appending(path: "recovered-links.json") }
+    private var recoveredLinks: [RecoveredLink] = []
+
+    var recentLinks: [String] {
+        let urls = recoveredLinks.filter { Date().timeIntervalSince($0.savedAt) < 7 * 86400 }.map(\.url)
+        let recovered = Set(urls)
+        return urls + recent.map(\.url).filter { !recovered.contains($0) }
+    }
+
+    private func persistRecoveredLinks(_ links: [RecoveredLink]) throws {
+        if links.isEmpty { try removeSavedLinks(at: recoveredLinksURL) }
+        else { try writeLinks(links, to: recoveredLinksURL) }
+    }
+
+    private func savedRecovery(now: Date) throws -> [RecoveredLink] {
+        guard FileManager.default.fileExists(atPath: recoveredLinksURL.path) else { return [] }
+        let lifetime: TimeInterval = 7 * 86400
+        let data: Data
+        do { data = try Data(contentsOf: recoveredLinksURL) }
+        catch {
+            guard let modified = try recoveredLinksURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(modified) >= lifetime else { throw error }
+            try removeSavedLinks(at: recoveredLinksURL)
+            return []
+        }
+        guard let links = try? JSONDecoder().decode([RecoveredLink].self, from: data) else {
+            try removeSavedLinks(at: recoveredLinksURL)
+            return []
+        }
+        let valid = links.filter { now.timeIntervalSince($0.savedAt) < lifetime }
+        if valid.count != links.count { try persistRecoveredLinks(valid) }
+        return valid
+    }
+
+    func restoreRecoveredLinks(now: Date = Date()) {
+        recoveredLinks = []
+        do {
+            let links = try savedRecovery(now: now)
+            guard !links.isEmpty, let scope = api.approvalScope else { return }
+            recoveredLinks = links.filter { $0.scope == scope }
+        } catch { reportAttention("Couldn’t restore recovered links for this sign-in.") }
+    }
+
+    func saveRecoveredLink(_ url: String, scope: String?, now: Date = Date()) throws {
+        guard let scope else { throw MediaError.message("Sign in to recover links.") }
+        var links = try savedRecovery(now: now)
+        if !links.contains(where: { $0.scope == scope && $0.url == url }) {
+            guard links.count < 50 else {
+                throw MediaError.message("Copy saved links from Recent Uploads, then choose Retry Pending Uploads.")
+            }
+            links.insert(RecoveredLink(scope: scope, savedAt: now, url: url), at: 0)
+            try persistRecoveredLinks(links)
+        }
+        recoveredLinks = links.filter { $0.scope == scope }
+    }
+
+    func copyRecentLink(_ url: String) {
+        let recovered = recoveredLinks.first { $0.url == url }
+        if let recovered, recovered.scope != api.approvalScope || Date().timeIntervalSince(recovered.savedAt) >= 7 * 86400 {
+            restoreRecoveredLinks()
+            reportAttention("This recovered link is no longer available for this sign-in.")
+            return
+        }
+        guard copy(url) else { reportAttention("Couldn’t copy the link."); return }
+        if let recovered {
+            do {
+                let remaining = try savedRecovery(now: Date()).filter { $0.scope != recovered.scope || $0.url != url }
+                try persistRecoveredLinks(remaining)
+                recoveredLinks = remaining.filter { $0.scope == recovered.scope }
+                remember(UploadResult(url: url, markdown: url, previewUrl: nil))
+            } catch {
+                reportAttention("Copied the link, but couldn’t clear its saved copy.")
+                return
+            }
+        }
+        report("Copied link")
     }
 
     func restorePartialLinks(now: Date = Date()) {
@@ -445,7 +541,7 @@ final class UploadModel {
                 return
             }
         }
-        guard let data, let links = try? JSONDecoder().decode(PartialLinks.self, from: data),
+        guard let data, let links = try? JSONDecoder().decode(SavedLinks.self, from: data),
               now.timeIntervalSince(links.savedAt) < lifetime else {
             do { try clearPartialLinks() }
             catch { reportAttention("Couldn’t remove saved links from \(partialLinksURL.path).") }
@@ -482,7 +578,7 @@ final class UploadModel {
         }
     }
 
-    func resumePendingUploads(includeDeclined: Bool = false) {
+    func resumePendingUploads(userInitiated: Bool = false) {
         guard !isBusy else { return }
         let pending: [PendingUpload]
         do { pending = try pendingUploads.all() }
@@ -492,15 +588,18 @@ final class UploadModel {
         let scope = api.approvalScope
         var approved = Set(pending.filter { $0.canResume(scope: scope) }.map(\.id))
         var clipboardVersion = pasteboard.changeCount
+        let initiallyEmpty = pasteboard.types?.isEmpty == true
+        var selectedNow = Set<String>()
         let review = pending.filter {
-            !approved.contains($0.id) && (includeDeclined || $0.publicUploadApproved != false)
+            !approved.contains($0.id) && (userInitiated || $0.publicUploadApproved != false)
         }
         let expiredReview = Set(review.filter { $0.isExpired() }.map(\.id))
         if !review.isEmpty, let onReviewPendingUploads {
             let selected = onReviewPendingUploads(review)
             do {
                 try pendingUploads.recordChoices(selected, for: review, scope: scope)
-                approved.formUnion(review.map(\.id).filter(selected.contains))
+                selectedNow = selected.intersection(review.map(\.id))
+                approved.formUnion(selectedNow)
             } catch {
                 isUploading = false
                 reportAttention("Couldn’t save pending upload choices. Choose Retry Pending Uploads.")
@@ -511,18 +610,33 @@ final class UploadModel {
         onMenuBarStateChange?(.uploading)
         Task {
             var failed = false
-            var completed = 0
+            var didCopy = false
+            var completed: [String] = []
             var needsUpdate = false
             for var upload in pending where approved.contains(upload.id) {
                 upload.approvalScope = scope
                 do {
                     onUploadProgressChange?(.processing)
                     let result = try await finishPending(upload, reviewed: expiredReview.contains(upload.id)) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
-                    try copyCompletedLink(result.url, version: &clipboardVersion)
+                    // The clipboard may have changed while the app was closed.
+                    let explicit = userInitiated || selectedNow.contains(upload.id)
+                    // The current pasteboard owner can add data without changing changeCount.
+                    let copyToEmpty = initiallyEmpty && approved.count == 1
+                        && pasteboard.types?.isEmpty == true && pasteboard.changeCount == clipboardVersion
+                    if explicit || copyToEmpty {
+                        try copyCompletedLink(result.url, version: &clipboardVersion)
+                        didCopy = true
+                        remember(result)
+                        completed.append(result.url)
+                    } else {
+                        try saveRecoveredLink(result.url, scope: scope)
+                    }
                     try pendingUploads.remove(upload)
-                    remember(result)
-                    completed += 1
-                    report("Copied \(upload.filename)")
+                    if explicit || copyToEmpty {
+                        report("Copied \(upload.filename)")
+                    } else {
+                        report("Recovered \(upload.filename). Choose Copy in Recent Uploads to copy its link.")
+                    }
                 } catch {
                     failed = true
                     if case MediaError.updateRequired = error { needsUpdate = true; break }
@@ -536,7 +650,8 @@ final class UploadModel {
 #if DEBUG
             smokeLog("clipboard=\(pasteboard.string(forType: .string) ?? "")")
 #endif
-            onMenuBarStateChange?(failed ? .failure : .success)
+            let readyToPaste = didCopy && pasteboard.changeCount == clipboardVersion
+            onMenuBarStateChange?(failed ? .failure : (readyToPaste ? .success : .idle))
 #if DEBUG
             onSmokeTestComplete?(!failed)
 #endif

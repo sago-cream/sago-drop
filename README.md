@@ -81,14 +81,18 @@ single file that already fits is copied unchanged. Oversized video is compressed
 only when it can remain at 1080p or 720p. Everything else uses Sago Media.
 Multiple files continue through Sago Media.
 
-The menu-bar icon shows conversion and upload progress. The five latest link
-uploads remain available under **Recent Uploads**.
+The menu-bar icon shows conversion and upload progress. The five latest copied links
+and any recovered links awaiting a copy appear under **Recent Uploads**.
 
 ## Reliable Uploads and Updates
 
-Public uploads are saved as jobs before server processing begins. Sago Drop stays
-on **Finishing…** until the public link is available and copied. The checkmark
-means you can paste and send. Approved jobs resume when the app reopens.
+Public uploads are saved as jobs before server processing begins. The checkmark
+means the public link is ready to paste. Approved jobs resume when the app reopens.
+Automatic recovery leaves an occupied clipboard alone. Choose **Recent Uploads**
+and **Copy** next to the file to copy its link. A single recovered link can go to an empty,
+unchanged clipboard. Choosing **Retry Pending Uploads** or approving a file in
+the review dialog still requests a copy unless the clipboard changes while you wait.
+
 For pending files from earlier versions, select the files you want to share in
 **Review Pending Uploads**. Unchecked files stay paused across restarts, even
 if you share other files. Choose **Retry Pending Uploads** to review them
@@ -113,6 +117,10 @@ Sago Drop** in the prompt. Older versions show a download link and Homebrew comm
 ## Privacy
 
 - The device credential is stored in macOS Keychain.
+- Up to 50 uncopied links are saved privately on this Mac for the same sign-in.
+  Copying a link removes it from this list. Each link expires after seven days
+  and is cleared on the next launch or recovery. Signing out clears the list.
+  When it fills, additional jobs stay pending until you retry them.
 - Up to five successful links from the latest partially failed batch are saved
   locally for Recent Uploads. They are cleared on sign-out or the first launch
   after seven days. Only the same sign-in restores them.
