@@ -147,7 +147,7 @@ import Testing
     #expect(!model.hasPendingUploads)
 }
 
-@Test func submissionPreservesSafeNamesAndNeverReplaysExpiredJobs() throws {
+@Test func submissionPreservesSafeNamesAndReplacesUnsafeHeaders() {
     let now = Date()
     func job(_ name: String) -> PendingUpload {
         PendingUpload(id: "fixture", fileURL: URL(fileURLWithPath: "/tmp").appending(path: name),
@@ -155,11 +155,8 @@ import Testing
                       createdAt: now)
     }
     let boundary = String(repeating: "a", count: 236) + ".png"
-    #expect(try MediaAPI.submissionName(for: job(boundary), now: now) == boundary)
+    #expect(MediaAPI.submissionName(for: job(boundary)) == boundary)
     for name in ["a" + boundary, "照片.png", "a\nb.png"] {
-        #expect(try MediaAPI.submissionName(for: job(name), now: now) == "fixture.png")
+        #expect(MediaAPI.submissionName(for: job(name)) == "fixture.png")
     }
-    let expiry = now.addingTimeInterval(7 * 86400)
-    #expect(try MediaAPI.submissionName(for: job("a.png"), now: expiry.addingTimeInterval(-1)) == "a.png")
-    #expect(throws: MediaError.self) { try MediaAPI.submissionName(for: job("a.png"), now: expiry) }
 }

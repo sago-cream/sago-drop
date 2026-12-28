@@ -67,11 +67,7 @@ struct MediaAPI {
         throw MediaError.message("The access request expired")
     }
 
-    static func submissionName(for pending: PendingUpload, now: Date = Date()) throws -> String {
-        // After retention a 404 no longer distinguishes a new upload from an expired one.
-        guard now.timeIntervalSince(pending.createdAt) < 7 * 24 * 60 * 60 else {
-            throw MediaError.message("The server no longer recognizes this week-old upload. Share the file again to create a new link: \(pending.fileURL.path)")
-        }
+    static func submissionName(for pending: PendingUpload) -> String {
         let name = pending.fileURL.lastPathComponent
         guard name.utf8.count <= 240, name.utf8.allSatisfy({ (32...126).contains($0) }) else {
             return "\(pending.id).\(pending.fileURL.pathExtension.lowercased())"
@@ -99,7 +95,7 @@ struct MediaAPI {
                     request.httpMethod = "POST"
                     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                     request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                    request.setValue(try Self.submissionName(for: pending), forHTTPHeaderField: "X-Media-Filename")
+                    request.setValue(Self.submissionName(for: pending), forHTTPHeaderField: "X-Media-Filename")
                     request.setValue(pending.sha256, forHTTPHeaderField: "X-Media-SHA256")
                     request.setValue(pending.id, forHTTPHeaderField: "Idempotency-Key")
                     let delegate = UploadProgressDelegate(onProgress: onProgress)
