@@ -390,12 +390,15 @@ final class UploadModel {
             try Keychain.delete()
             recent.removeAll()
             recoveredLinks.removeAll()
-            do {
-                try removeSavedLinks(at: recoveredLinksURL)
-                try clearPartialLinks()
-                report("Signed out")
-            } catch {
+            var cleanupFailed = false
+            for file in [recoveredLinksURL, partialLinksURL] {
+                do { try removeSavedLinks(at: file) }
+                catch { cleanupFailed = true }
+            }
+            if cleanupFailed {
                 reportAttention("Signed out, but saved links couldn’t be removed from \(pendingUploads.directory.path).")
+            } else {
+                report("Signed out")
             }
         } catch {
             reportAttention(error.localizedDescription)
