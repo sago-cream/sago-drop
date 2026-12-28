@@ -300,7 +300,7 @@ final class UploadModel {
                     processingStartedAt = nil
                     onUploadProgressChange?(.transferring(0))
                     let pending = try pendingUploads.stage(
-                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true, approvalScope: scope
+                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true, approvalScope: scope, validateSource: selection.validate
                     )
                     let result = try await finishPending(pending) { [weak self] progress in
                         guard let self else { return }

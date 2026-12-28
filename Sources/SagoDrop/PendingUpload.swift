@@ -52,7 +52,7 @@ struct PendingUploadStore: Sendable {
         }
     }
 
-    func stage(_ source: URL, filename: String, baseURL: URL, publicUploadApproved: Bool? = nil, approvalScope: String? = nil) throws -> PendingUpload {
+    func stage(_ source: URL, filename: String, baseURL: URL, publicUploadApproved: Bool? = nil, approvalScope: String? = nil, validateSource: () throws -> Void = {}) throws -> PendingUpload {
         let id = UUID().uuidString.lowercased()
         let destination = directory.appending(path: id, directoryHint: .isDirectory)
         let folder = directory.appending(path: ".staging-" + id, directoryHint: .isDirectory)
@@ -60,6 +60,7 @@ struct PendingUploadStore: Sendable {
         do {
             let fileURL = folder.appending(path: source.lastPathComponent)
             try FileManager.default.copyItem(at: source, to: fileURL)
+            try validateSource()
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
             let handle = try FileHandle(forReadingFrom: fileURL)
             defer { try? handle.close() }
