@@ -45,10 +45,10 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] != nil {
             model.pasteboard = NSPasteboard.withUniqueName()
         } else {
-            MediaPreparation.cleanUpDiscordCache()
+            model.cleanUpDiscordCache()
         }
 #else
-        MediaPreparation.cleanUpDiscordCache()
+        model.cleanUpDiscordCache()
 #endif
         menuBarController = MenuBarController(model: model)
         model.resumePendingUploads()
@@ -239,6 +239,7 @@ final class UploadModel {
         do { selections = try urls.map(ShareSelection.init) }
         catch { reportAttention(error.localizedDescription); return }
         isUploading = true
+        var clipboardVersion = pasteboard.changeCount
         var bypassDiscordRouting = false
 #if DEBUG
         bypassDiscordRouting = ProcessInfo.processInfo.environment["SAGO_MEDIA_SMOKE_FILE"] != nil
@@ -251,7 +252,7 @@ final class UploadModel {
             }
             if !bypassDiscordRouting, urls.count == 1 {
                 let sourceURL = urls[0]
-                MediaPreparation.cleanUpDiscordCache()
+                cleanUpDiscordCache()
                 if MediaPreparation.isVideo(sourceURL) {
                     onMenuBarStateChange?(.converting)
                 }
@@ -261,6 +262,9 @@ final class UploadModel {
                 ) {
                     do {
                         try selections[0].validate()
+                        guard pasteboard.changeCount == clipboardVersion else {
+                            throw MediaError.message("The clipboard changed. Share the attachment again to copy it.")
+                        }
                         try copyFile(prepared.url)
                         isUploading = false
                         let status = prepared.wasCompressed
@@ -322,7 +326,7 @@ final class UploadModel {
                     try? await Task.sleep(for: .milliseconds(150))
                     onUploadProgressChange?(nil)
                     processingStartedAt = nil
-                    guard copy(result.url) else { throw MediaError.message("Couldn’t copy the link. Choose Retry Pending Uploads.") }
+                    try copyCompletedLink(result.url, version: &clipboardVersion)
                     try pendingUploads.remove(pending)
                     remember(result)
 #if DEBUG
@@ -421,6 +425,7 @@ final class UploadModel {
         isUploading = true
         let scope = api.approvalScope
         var approved = Set(pending.filter { $0.canResume(scope: scope) }.map(\.id))
+        var clipboardVersion = pasteboard.changeCount
         let review = pending.filter {
             !approved.contains($0.id) && (includeDeclined || $0.publicUploadApproved != false)
         }
@@ -446,7 +451,7 @@ final class UploadModel {
                 do {
                     onUploadProgressChange?(.processing)
                     let result = try await finishPending(upload, reviewed: expiredReview.contains(upload.id)) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
-                    guard copy(result.url) else { throw MediaError.message("Couldn’t copy the link. Choose Retry Pending Uploads.") }
+                    try copyCompletedLink(result.url, version: &clipboardVersion)
                     try pendingUploads.remove(upload)
                     remember(result)
                     report("Copied \(upload.filename)")
@@ -466,6 +471,21 @@ final class UploadModel {
 #if DEBUG
             onSmokeTestComplete?(!failed)
 #endif
+        }
+    }
+
+    func copyCompletedLink(_ link: String, version: inout Int) throws {
+        guard pasteboard.changeCount == version else {
+            throw MediaError.message("The clipboard changed. Choose Retry Pending Uploads to copy the link.")
+        }
+        guard copy(link) else { throw MediaError.message("Couldn’t copy the link. Choose Retry Pending Uploads.") }
+        version = pasteboard.changeCount
+    }
+
+    func cleanUpDiscordCache() {
+        MediaPreparation.cleanUpDiscordCache {
+            let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+            return files ?? []
         }
     }
 

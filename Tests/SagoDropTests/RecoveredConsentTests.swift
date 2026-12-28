@@ -1,3 +1,4 @@
+import AppKit
 import os
 import Foundation
 import Testing
@@ -17,12 +18,16 @@ import Testing
     let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
 
     let first = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
+    first.pasteboard = NSPasteboard.withUniqueName()
+    defer { first.pasteboard.releaseGlobally() }
     first.onReviewPendingUploads = { _ in [] }
     first.resumePendingUploads()
     #expect(try store.all().first?.publicUploadApproved == false)
     PublicUploadDisclosure.accept(in: defaults)
 
     let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
+    relaunched.pasteboard = NSPasteboard.withUniqueName()
+    defer { relaunched.pasteboard.releaseGlobally() }
     relaunched.onReviewPendingUploads = { _ in Issue.record("Declined files must stay paused"); return [] }
     relaunched.resumePendingUploads()
     #expect(!relaunched.isUploading)
@@ -70,6 +75,8 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
 
     func resume(review: (([PendingUpload]) -> Set<String>)?) async throws {
         let model = UploadModel(pendingUploads: PendingUploadStore(directory: store.directory), api: api)
+        model.pasteboard = NSPasteboard.withUniqueName()
+        defer { model.pasteboard.releaseGlobally() }
         model.onReviewPendingUploads = review
         RecoveryTransport.requests.withLock { $0.removeAll() }
         model.resumePendingUploads()
@@ -126,6 +133,8 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     let manifest = second.fileURL.deletingLastPathComponent().appending(path: "job.json")
     let original = try Data(contentsOf: manifest)
     let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
+    model.pasteboard = NSPasteboard.withUniqueName()
+    defer { model.pasteboard.releaseGlobally() }
     model.onReviewPendingUploads = { _ in
         // The job disappears while the dialog is open.
         try? FileManager.default.removeItem(at: manifest)
@@ -138,6 +147,8 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
 
     try original.write(to: manifest, options: .atomic)
     let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
+    relaunched.pasteboard = NSPasteboard.withUniqueName()
+    defer { relaunched.pasteboard.releaseGlobally() }
     relaunched.resumePendingUploads()
     #expect(!relaunched.isUploading)
     #expect(try store.all().first?.publicUploadApproved == nil)
@@ -165,6 +176,8 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     }
     try MediaAPI.validateResubmission(job, reviewed: true, now: expiry)
     let model = UploadModel(pendingUploads: store, api: second)
+    model.pasteboard = NSPasteboard.withUniqueName()
+    defer { model.pasteboard.releaseGlobally() }
     var reviewed: [String] = []
     model.onReviewPendingUploads = { reviewed = $0.map(\.id); return [] }
     model.resumePendingUploads()

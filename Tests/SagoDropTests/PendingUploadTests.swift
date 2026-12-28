@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Testing
@@ -56,6 +57,8 @@ import Testing
     let store = PendingUploadStore(directory: root.appending(path: "pending"))
     let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
     let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
+    model.pasteboard = NSPasteboard.withUniqueName()
+    defer { model.pasteboard.releaseGlobally() }
     var prompts: [Int] = []
     model.onReviewPendingUploads = { jobs in
         prompts.append(jobs.count)

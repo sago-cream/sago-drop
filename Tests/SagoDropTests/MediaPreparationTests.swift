@@ -381,3 +381,33 @@ private func createTestVideo(
     }
     #expect(try !store.hasUploads())
 }
+
+@MainActor
+@Test func copyCompletionProtectsNewerClipboardContentsAcrossABatch() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let model = UploadModel()
+    model.pasteboard = board
+    var version = board.changeCount
+    try model.copyCompletedLink("first", version: &version)
+    try model.copyCompletedLink("second", version: &version)
+    board.clearContents()
+    board.setString("newer", forType: .string)
+    #expect(throws: MediaError.self) { try model.copyCompletedLink("third", version: &version) }
+    #expect(board.string(forType: .string) == "newer")
+}
+
+@Test func cleanupKeepsOnlyTheCopiedExpiredAttachment() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let copied = root.appending(path: "copied")
+    let expired = root.appending(path: "expired")
+    for folder in [copied, expired] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("video".utf8).write(to: folder.appending(path: "a.mp4"))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-172800)], ofItemAtPath: folder.path)
+    }
+    MediaPreparation.cleanUpDiscordCache(in: root) { [copied.appending(path: "a.mp4")] }
+    #expect(FileManager.default.fileExists(atPath: copied.path))
+    #expect(!FileManager.default.fileExists(atPath: expired.path))
+}

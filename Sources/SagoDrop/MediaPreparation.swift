@@ -141,8 +141,9 @@ enum MediaPreparation {
         return nil
     }
 
-    static func cleanUpDiscordCache(olderThan age: TimeInterval = 24 * 60 * 60) {
-        guard let cacheDirectory = try? discordCacheDirectory(),
+    static func cleanUpDiscordCache(in directory: URL? = nil, olderThan age: TimeInterval = 24 * 60 * 60,
+                                    copiedFiles: () -> [URL]) {
+        guard let cacheDirectory = directory ?? (try? discordCacheDirectory()),
               let contents = try? FileManager.default.contentsOfDirectory(
                 at: cacheDirectory,
                 includingPropertiesForKeys: [.contentModificationDateKey],
@@ -150,9 +151,10 @@ enum MediaPreparation {
               ) else { return }
 
         let cutoff = Date().addingTimeInterval(-age)
+        lazy var protectedFolders = Set(copiedFiles().map { $0.deletingLastPathComponent().standardizedFileURL.path })
         for url in contents {
             let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            if modified.map({ $0 < cutoff }) ?? true {
+            if let modified, modified < cutoff, !protectedFolders.contains(url.standardizedFileURL.path) {
                 try? FileManager.default.removeItem(at: url)
             }
         }
