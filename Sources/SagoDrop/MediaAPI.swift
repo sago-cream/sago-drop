@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct DeviceRequest: Decodable {
@@ -35,6 +36,15 @@ struct MediaAPI {
         self.uploadToken = uploadToken
         self.baseURL = baseURL
         self.session = session
+    }
+
+    private static func scope(_ token: String) -> String {
+        Data(SHA256.hash(data: Data(token.utf8))).base64EncodedString()
+    }
+
+    var approvalScope: String? {
+        guard let token = try? uploadToken() else { return nil }
+        return Self.scope(token)
     }
 
     func endpoint(_ path: String) -> URL {
@@ -78,6 +88,9 @@ struct MediaAPI {
     func finish(_ pending: PendingUpload, receivingTimeout: Duration = .seconds(60), onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
         guard pending.baseURL == baseURL else { throw MediaError.message("This upload belongs to a different media server") }
         guard let token = try uploadToken() else { throw MediaError.message("Connect to GitHub to finish your upload") }
+        guard pending.approvalScope == Self.scope(token) else {
+            throw MediaError.message("Your sign-in changed. Review pending uploads before sharing.")
+        }
         let statusURL = endpoint("v1/upload-jobs/\(pending.id)")
         let deadline = Date().addingTimeInterval(20 * 60)
         var isFinishing = false

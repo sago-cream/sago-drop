@@ -6,6 +6,9 @@ enum PendingUploadReview {
         let alert = NSAlert()
         alert.messageText = "Review Pending Uploads"
         alert.informativeText = "Choose files to share by public link. Anyone with a link can view or download the file. Unchecked files stay paused until you choose Retry Pending Uploads."
+        if jobs.contains(where: { Date().timeIntervalSince($0.createdAt) >= 7 * 86400 }) {
+            alert.informativeText += " Files older than a week may be uploaded again and count toward your quota."
+        }
         alert.icon = AppResources.appIcon
 
         let width: CGFloat = 340

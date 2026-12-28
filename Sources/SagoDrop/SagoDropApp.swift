@@ -253,6 +253,7 @@ final class UploadModel {
                 }
             }
 
+            let scope = api.approvalScope
             var needsUpdate = false
             var completionStatus: String?
             var failureStatus: String?
@@ -266,7 +267,7 @@ final class UploadModel {
                     processingStartedAt = nil
                     onUploadProgressChange?(.transferring(0))
                     let pending = try pendingUploads.stage(
-                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true
+                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true, approvalScope: scope
                     )
                     let result = try await finishPending(pending) { [weak self] progress in
                         guard let self else { return }
@@ -385,14 +386,15 @@ final class UploadModel {
         catch { reportAttention("Couldn’t restore pending uploads"); return }
         guard !pending.isEmpty else { return }
         isUploading = true
+        let scope = api.approvalScope
+        var approved = Set(pending.filter { $0.canResume(scope: scope) }.map(\.id))
         let review = pending.filter {
-            $0.publicUploadApproved == nil || (includeDeclined && $0.publicUploadApproved == false)
+            !approved.contains($0.id) && (includeDeclined || $0.publicUploadApproved != false)
         }
-        var approved = Set(pending.filter { $0.publicUploadApproved == true }.map(\.id))
         if !review.isEmpty, let onReviewPendingUploads {
             let selected = onReviewPendingUploads(review)
             do {
-                try pendingUploads.recordChoices(selected, for: review)
+                try pendingUploads.recordChoices(selected, for: review, scope: scope)
                 approved.formUnion(review.map(\.id).filter(selected.contains))
             } catch {
                 isUploading = false
@@ -405,7 +407,8 @@ final class UploadModel {
         Task {
             var failed = false
             var needsUpdate = false
-            for upload in pending where approved.contains(upload.id) {
+            for var upload in pending where approved.contains(upload.id) {
+                upload.approvalScope = scope
                 do {
                     onUploadProgressChange?(.processing)
                     let result = try await finishPending(upload) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
