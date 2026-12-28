@@ -1,3 +1,4 @@
+import AppKit
 import os
 import Foundation
 import Testing
@@ -70,6 +71,8 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
 
     func resume(review: (([PendingUpload]) -> Set<String>)?) async throws {
         let model = UploadModel(pendingUploads: PendingUploadStore(directory: store.directory), api: api)
+        model.pasteboard = NSPasteboard.withUniqueName()
+        defer { model.pasteboard.releaseGlobally() }
         model.onReviewPendingUploads = review
         RecoveryTransport.requests.withLock { $0.removeAll() }
         model.resumePendingUploads()

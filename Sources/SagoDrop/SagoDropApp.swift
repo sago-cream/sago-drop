@@ -425,6 +425,7 @@ final class UploadModel {
         isUploading = true
         let scope = api.approvalScope
         var approved = Set(pending.filter { $0.canResume(scope: scope) }.map(\.id))
+        var clipboardVersion = pasteboard.changeCount
         let review = pending.filter {
             !approved.contains($0.id) && (includeDeclined || $0.publicUploadApproved != false)
         }
@@ -441,7 +442,6 @@ final class UploadModel {
             }
         }
         guard !approved.isEmpty else { isUploading = false; return }
-        var clipboardVersion = pasteboard.changeCount
         onMenuBarStateChange?(.uploading)
         Task {
             var failed = false
