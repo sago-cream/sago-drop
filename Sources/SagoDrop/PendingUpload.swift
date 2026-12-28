@@ -11,6 +11,15 @@ struct PendingUpload: Codable, Sendable, Equatable {
     // Missing on jobs written before consent was recorded per upload.
     var publicUploadApproved: Bool?
 
+    var approvalScope: String?
+
+    func isExpired(now: Date = Date()) -> Bool { now.timeIntervalSince(createdAt) >= 7 * 86400 }
+
+    func canResume(scope: String?, now: Date = Date()) -> Bool {
+        publicUploadApproved == true && scope != nil && approvalScope == scope &&
+            !isExpired(now: now)
+    }
+
     fileprivate var choiceKey: String { "\(id):\(sha256)" }
 }
 
@@ -43,7 +52,7 @@ struct PendingUploadStore: Sendable {
         }
     }
 
-    func stage(_ source: URL, filename: String, baseURL: URL, publicUploadApproved: Bool? = nil) throws -> PendingUpload {
+    func stage(_ source: URL, filename: String, baseURL: URL, publicUploadApproved: Bool? = nil, approvalScope: String? = nil) throws -> PendingUpload {
         let id = UUID().uuidString.lowercased()
         let destination = directory.appending(path: id, directoryHint: .isDirectory)
         let folder = directory.appending(path: ".staging-" + id, directoryHint: .isDirectory)
@@ -58,9 +67,14 @@ struct PendingUploadStore: Sendable {
             while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty { hasher.update(data: data) }
             let pending = PendingUpload(id: id, fileURL: destination.appending(path: source.lastPathComponent), filename: filename,
                 sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined(), baseURL: baseURL, createdAt: Date(),
-                publicUploadApproved: publicUploadApproved)
+                publicUploadApproved: publicUploadApproved, approvalScope: approvalScope)
             try JSONEncoder().encode(pending).write(to: folder.appending(path: "job.json"), options: .atomic)
             try FileManager.default.moveItem(at: folder, to: destination)
+            // A crash before this write leaves an unapproved job for review.
+            if let publicUploadApproved, var choices = try? recoveryChoices() {
+                choices[pending.choiceKey] = Choice(approved: publicUploadApproved, scope: approvalScope)
+                try? saveChoices(choices)
+            }
             return pending
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -70,22 +84,38 @@ struct PendingUploadStore: Sendable {
 
     private var choicesURL: URL { directory.appending(path: "recovery-choices.json") }
 
-    private func recoveryChoices() throws -> [String: Bool] {
-        guard FileManager.default.fileExists(atPath: choicesURL.path) else { return [:] }
-        let data = try Data(contentsOf: choicesURL)
-        // A damaged decision file grants no permissions. Review the jobs again.
-        return (try? JSONDecoder().decode([String: Bool].self, from: data)) ?? [:]
+    private struct Choice: Codable {
+        let approved: Bool
+        let scope: String?
     }
 
-    func recordChoices(_ selected: Set<String>, for reviewed: [PendingUpload]) throws {
+    private func recoveryChoices() throws -> [String: Choice] {
+        guard FileManager.default.fileExists(atPath: choicesURL.path) else { return [:] }
+        let data = try Data(contentsOf: choicesURL)
+        if let choices = try? JSONDecoder().decode([String: Choice].self, from: data) { return choices }
+        // Preserve older declines. Unbound approvals require a new review.
+        let legacy = try JSONDecoder().decode([String: Bool].self, from: data)
+        return legacy.mapValues { Choice(approved: $0, scope: nil) }
+    }
+
+    func recordChoices(_ selected: Set<String>, for reviewed: [PendingUpload], scope: String?) throws {
         let current = try all()
         let byKey = Dictionary(uniqueKeysWithValues: current.map { ($0.choiceKey, $0) })
-        var choices = try recoveryChoices().filter { byKey[$0.key] != nil }
+        var choices: [String: Choice] = [:]
+        for job in current {
+            if let approved = job.publicUploadApproved {
+                choices[job.choiceKey] = Choice(approved: approved, scope: job.approvalScope)
+            }
+        }
         for job in reviewed {
             guard byKey[job.choiceKey] == job else { throw MediaError.message("Pending uploads changed. Please retry.") }
-            choices[job.choiceKey] = selected.contains(job.id)
+            choices[job.choiceKey] = Choice(approved: selected.contains(job.id), scope: scope)
         }
         // Publish the whole decision before starting any network work.
+        try saveChoices(choices)
+    }
+
+    private func saveChoices(_ choices: [String: Choice]) throws {
         try JSONEncoder().encode(choices).write(to: choicesURL, options: .atomic)
     }
 
@@ -100,7 +130,7 @@ struct PendingUploadStore: Sendable {
     private func readUploads(checkingPresence: Bool) throws -> [PendingUpload] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         let folders = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let choices = checkingPresence ? [:] : try recoveryChoices()
+        let choices: [String: Choice]? = checkingPresence ? [:] : (try? recoveryChoices())
         var uploads: [PendingUpload] = []
         var decodingError: DecodingError?
         for folder in folders where !folder.lastPathComponent.hasPrefix(".staging-") {
@@ -114,7 +144,9 @@ struct PendingUploadStore: Sendable {
                 guard job.id == folder.lastPathComponent else {
                     throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Upload ID differs from folder"))
                 }
-                if job.publicUploadApproved == nil { job.publicUploadApproved = choices[job.choiceKey] }
+                // Never fall back to an older manifest approval after a later decline.
+                job.publicUploadApproved = choices?[job.choiceKey]?.approved
+                job.approvalScope = choices?[job.choiceKey]?.scope
                 uploads.append(job)
             } catch let error as DecodingError {
                 decodingError = error
@@ -126,6 +158,9 @@ struct PendingUploadStore: Sendable {
 
     func remove(_ upload: PendingUpload) throws {
         try FileManager.default.removeItem(at: directory.appending(path: upload.id))
+        if var choices = try? recoveryChoices(), choices.removeValue(forKey: upload.choiceKey) != nil {
+            try? saveChoices(choices)
+        }
     }
 }
 

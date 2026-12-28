@@ -55,7 +55,7 @@ import Testing
     try Data("private".utf8).write(to: source)
     let store = PendingUploadStore(directory: root.appending(path: "pending"))
     let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
-    let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
     var prompts: [Int] = []
     model.onReviewPendingUploads = { jobs in
         prompts.append(jobs.count)
@@ -180,7 +180,7 @@ private final class ReceivingFixture: URLProtocol, @unchecked Sendable {
     defer { session.invalidateAndCancel() }
     let api = MediaAPI(baseURL: URL(string: "https://example.invalid")!, session: session, uploadToken: { "fixture" })
     let job = PendingUpload(id: "fixture", fileURL: URL(fileURLWithPath: "/fixture.png"),
-                            filename: "fixture.png", sha256: "digest", baseURL: api.baseURL, createdAt: Date())
+                            filename: "fixture.png", sha256: "digest", baseURL: api.baseURL, createdAt: Date(), approvalScope: api.approvalScope)
     do {
         _ = try await api.finish(job, receivingTimeout: .zero) { _ in }
         Issue.record("Receiving must not complete the job")

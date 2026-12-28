@@ -253,6 +253,7 @@ final class UploadModel {
                 }
             }
 
+            let scope = api.approvalScope
             var needsUpdate = false
             var completionStatus: String?
             var failureStatus: String?
@@ -266,7 +267,7 @@ final class UploadModel {
                     processingStartedAt = nil
                     onUploadProgressChange?(.transferring(0))
                     let pending = try pendingUploads.stage(
-                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true
+                        prepared.url, filename: url.lastPathComponent, baseURL: api.baseURL, publicUploadApproved: true, approvalScope: scope
                     )
                     let result = try await finishPending(pending) { [weak self] progress in
                         guard let self else { return }
@@ -370,8 +371,8 @@ final class UploadModel {
         return pasteboard.setString(value, forType: .string)
     }
 
-    private func finishPending(_ pending: PendingUpload, onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
-        do { return try await api.finish(pending, onProgress: onProgress) }
+    private func finishPending(_ pending: PendingUpload, reviewed: Bool = false, onProgress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> UploadResult {
+        do { return try await api.finish(pending, reviewed: reviewed, onProgress: onProgress) }
         catch let error as MediaError {
             if case .jobFailed = error { try pendingUploads.remove(pending) }
             throw error
@@ -385,14 +386,16 @@ final class UploadModel {
         catch { reportAttention("Couldn’t restore pending uploads"); return }
         guard !pending.isEmpty else { return }
         isUploading = true
+        let scope = api.approvalScope
+        var approved = Set(pending.filter { $0.canResume(scope: scope) }.map(\.id))
         let review = pending.filter {
-            $0.publicUploadApproved == nil || (includeDeclined && $0.publicUploadApproved == false)
+            !approved.contains($0.id) && (includeDeclined || $0.publicUploadApproved != false)
         }
-        var approved = Set(pending.filter { $0.publicUploadApproved == true }.map(\.id))
+        let expiredReview = Set(review.filter { $0.isExpired() }.map(\.id))
         if !review.isEmpty, let onReviewPendingUploads {
             let selected = onReviewPendingUploads(review)
             do {
-                try pendingUploads.recordChoices(selected, for: review)
+                try pendingUploads.recordChoices(selected, for: review, scope: scope)
                 approved.formUnion(review.map(\.id).filter(selected.contains))
             } catch {
                 isUploading = false
@@ -405,10 +408,11 @@ final class UploadModel {
         Task {
             var failed = false
             var needsUpdate = false
-            for upload in pending where approved.contains(upload.id) {
+            for var upload in pending where approved.contains(upload.id) {
+                upload.approvalScope = scope
                 do {
                     onUploadProgressChange?(.processing)
-                    let result = try await finishPending(upload) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
+                    let result = try await finishPending(upload, reviewed: expiredReview.contains(upload.id)) { [weak self] _ in self?.onUploadProgressChange?(.processing) }
                     guard copy(result.url) else { throw MediaError.message("Couldn’t copy the link. Choose Retry Pending Uploads.") }
                     try pendingUploads.remove(upload)
                     remember(result)

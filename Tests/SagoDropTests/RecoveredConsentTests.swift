@@ -16,13 +16,13 @@ import Testing
     try Data("private".utf8).write(to: source)
     let job = try store.stage(source, filename: "private.png", baseURL: URL(string: "https://media.example.test")!)
 
-    let first = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    let first = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
     first.onReviewPendingUploads = { _ in [] }
     first.resumePendingUploads()
     #expect(try store.all().first?.publicUploadApproved == false)
     PublicUploadDisclosure.accept(in: defaults)
 
-    let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
     relaunched.onReviewPendingUploads = { _ in Issue.record("Declined files must stay paused"); return [] }
     relaunched.resumePendingUploads()
     #expect(!relaunched.isUploading)
@@ -125,7 +125,7 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     let second = try store.stage(source, filename: "second.png", baseURL: URL(string: "https://media.example.test")!)
     let manifest = second.fileURL.deletingLastPathComponent().appending(path: "job.json")
     let original = try Data(contentsOf: manifest)
-    let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    let model = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
     model.onReviewPendingUploads = { _ in
         // The job disappears while the dialog is open.
         try? FileManager.default.removeItem(at: manifest)
@@ -137,8 +137,46 @@ private final class RecoveryTransport: URLProtocol, @unchecked Sendable {
     #expect(try store.all().first?.publicUploadApproved == nil)
 
     try original.write(to: manifest, options: .atomic)
-    let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults)
+    let relaunched = UploadModel(pendingUploads: store, disclosureDefaults: defaults, api: MediaAPI(uploadToken: { nil }))
     relaunched.resumePendingUploads()
     #expect(!relaunched.isUploading)
     #expect(try store.all().first?.publicUploadApproved == nil)
+}
+
+@MainActor
+@Test func recoveryRechecksCredentialsExpiryAndUnreadableChoices() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let source = root.appending(path: "private.png")
+    try Data("private".utf8).write(to: source)
+    let first = MediaAPI(uploadToken: { "first-fixture" })
+    let second = MediaAPI(uploadToken: { "second-fixture" })
+    let job = try store.stage(source, filename: "private.png", baseURL: first.baseURL,
+                              publicUploadApproved: true, approvalScope: first.approvalScope)
+    let expiry = job.createdAt.addingTimeInterval(7 * 86400)
+    #expect(job.canResume(scope: first.approvalScope, now: expiry.addingTimeInterval(-1)))
+    #expect(!job.canResume(scope: first.approvalScope, now: expiry))
+    #expect(!job.canResume(scope: second.approvalScope))
+    // Time passed while earlier jobs were being processed.
+    #expect(throws: MediaError.self) {
+        try MediaAPI.validateResubmission(job, reviewed: false, now: expiry)
+    }
+    try MediaAPI.validateResubmission(job, reviewed: true, now: expiry)
+    let model = UploadModel(pendingUploads: store, api: second)
+    var reviewed: [String] = []
+    model.onReviewPendingUploads = { reviewed = $0.map(\.id); return [] }
+    model.resumePendingUploads()
+    #expect(reviewed == [job.id])
+    #expect(!model.isUploading)
+    #expect(try store.all().first?.publicUploadApproved == false)
+    let ledger = store.directory.appending(path: "recovery-choices.json")
+    try FileManager.default.removeItem(at: ledger)
+    let missing = try #require(store.all().first)
+    #expect(!missing.canResume(scope: first.approvalScope))
+    try FileManager.default.createDirectory(at: ledger, withIntermediateDirectories: false)
+    let restored = try #require(store.all().first)
+    #expect(!restored.canResume(scope: first.approvalScope))
+    #expect(try Data(contentsOf: restored.fileURL) == Data("private".utf8))
 }
