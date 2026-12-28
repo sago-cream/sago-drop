@@ -26,7 +26,7 @@ final class SagoDropAppDelegate: NSObject, NSApplicationDelegate {
     private weak var uploadModel: UploadModel?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard uploadModel?.isUploading == true else { return .terminateNow }
+        guard uploadModel?.isSharing == true else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Quit while sharing is in progress?"
         alert.informativeText = "Files that haven’t been queued yet will need to be selected again."
@@ -98,6 +98,8 @@ final class UploadModel {
     private static let discordUploadLimitKey = "discordUploadLimit"
 
     var isUploading = false
+    private var signingIn = false
+    var isSharing: Bool { isUploading && !signingIn }
     private var replacingApp = false
     var isBusy: Bool { isUploading || replacingApp }
 
@@ -309,6 +311,7 @@ final class UploadModel {
     func login() {
         guard !isBusy else { return }
         isUploading = true
+        signingIn = true
         Task {
             do {
                 let device = try await api.startLogin()
@@ -321,6 +324,7 @@ final class UploadModel {
                 NSSound.beep()
             }
             isUploading = false
+            signingIn = false
         }
     }
 
