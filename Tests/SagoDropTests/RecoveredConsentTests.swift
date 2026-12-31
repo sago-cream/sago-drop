@@ -255,10 +255,10 @@ private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
     let session = URLSession(configuration: config)
     defer { session.invalidateAndCancel() }
     let api = MediaAPI(baseURL: URL(string: "https://mock.invalid")!, session: session, uploadToken: { "fixture" })
-    let store = PendingUploadStore(directory: root.appending(path: "pending"))
 
-    enum Mode { case automatic, retry, review, empty, changed, batch }
-    for mode in [Mode.automatic, .retry, .review, .empty, .changed, .batch] {
+    enum Mode { case automatic, retry, review, empty, changed, retryChanged, batch, saveFailure }
+    for mode in [Mode.automatic, .retry, .review, .empty, .changed, .retryChanged, .batch, .saveFailure] {
+        let store = PendingUploadStore(directory: root.appending(path: "pending-\(mode)"))
         let job = try store.stage(source, filename: "file.png", baseURL: api.baseURL,
                                   publicUploadApproved: mode == .review ? nil : true, approvalScope: api.approvalScope)
         var expected = Set(["https://mock.invalid/\(job.id).png"])
@@ -273,23 +273,35 @@ private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         model.pasteboard = board
-        if mode != .empty && mode != .changed {
+        let retry = mode == .retry || mode == .retryChanged || mode == .saveFailure
+        let changed = mode == .changed || mode == .retryChanged || mode == .saveFailure
+        if mode == .saveFailure {
+            try FileManager.default.createDirectory(at: store.directory.appending(path: "recovered-links.json"),
+                                                    withIntermediateDirectories: false)
+        }
+        if mode != .empty && !changed {
             try #require(board.setString("copied while closed", forType: .string))
         }
         let version = board.changeCount
         var states: [MenuBarState] = []
         model.onMenuBarStateChange = { states.append($0) }
         model.onReviewPendingUploads = { _ in [job.id] }
-        model.resumePendingUploads(userInitiated: mode == .retry)
-        if mode == .changed { try #require(board.setString("newer", forType: .string)) }
+        model.resumePendingUploads(userInitiated: retry)
+        if changed { try #require(board.setString("newer", forType: .string)) }
         let deadline = ContinuousClock.now + .seconds(5)
         while model.isUploading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         try #require(!model.isUploading)
+        if mode == .saveFailure {
+            #expect(try store.all().map(\.id) == [job.id])
+            #expect(board.string(forType: .string) == "newer")
+            #expect(states.last == .failure)
+            continue
+        }
         #expect(try store.all().isEmpty)
         #expect(Set(model.recentLinks) == expected)
-        if mode == .automatic || mode == .changed || mode == .batch {
-            if mode != .changed { #expect(board.changeCount == version) }
-            #expect(board.string(forType: .string) == (mode == .changed ? "newer" : "copied while closed"))
+        if mode == .automatic || changed || mode == .batch {
+            if !changed { #expect(board.changeCount == version) }
+            #expect(board.string(forType: .string) == (changed ? "newer" : "copied while closed"))
             #expect(!states.contains(.success))
             #expect(states.last == .idle)
             let other = UploadModel(pendingUploads: store, api: MediaAPI(uploadToken: { "other" }))
@@ -336,4 +348,80 @@ private final class ReadyRecoveryTransport: URLProtocol, @unchecked Sendable {
     model.restoreRecoveredLinks(now: now.addingTimeInterval(7 * 86400))
     #expect(model.recentLinks.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: file.path))
+}
+
+private final class LostAcknowledgementTransport: URLProtocol, @unchecked Sendable {
+    static let requests = OSAllocatedUnfairLock(initialState: [String]())
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let method = request.httpMethod!
+        let id = request.value(forHTTPHeaderField: "Idempotency-Key") ?? url.lastPathComponent
+        let accepted = Self.requests.withLock { log in
+            log.append("\(method) \(id)")
+            return log.contains("POST \(id)")
+        }
+        if method == "POST" {
+            // The server committed the job before the connection dropped.
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
+        let status = method == "HEAD" || accepted ? 200 : 404
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if method == "GET" && accepted {
+            let body = #"{"id":"\#(id)","status":"ready","result":{"url":"https://mock.invalid/\#(id).png","markdown":"file"}}"#
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+@Test func retryRecoversAcknowledgedLinkAfterClipboardChangeAndPartialFailure() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let source = root.appending(path: "file.png")
+    try Data("fixture".utf8).write(to: source)
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [LostAcknowledgementTransport.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    let api = MediaAPI(baseURL: URL(string: "https://mock.invalid")!, session: session, uploadToken: { "fixture" })
+    let store = PendingUploadStore(directory: root.appending(path: "pending"))
+    let job = try store.stage(source, filename: "file.png", baseURL: api.baseURL,
+                              publicUploadApproved: true, approvalScope: api.approvalScope)
+    let blocked = try store.stage(source, filename: "other.png", baseURL: URL(string: "https://other.invalid")!,
+                                  publicUploadApproved: true, approvalScope: api.approvalScope)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let model = UploadModel(pendingUploads: store, api: api)
+    model.pasteboard = board
+    LostAcknowledgementTransport.requests.withLock { $0.removeAll() }
+    model.resumePendingUploads(userInitiated: true)
+    board.clearContents()
+    try #require(board.setString("newer", forType: .string))
+    let version = board.changeCount
+    let deadline = ContinuousClock.now + .seconds(10)
+    while model.isUploading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(!model.isUploading)
+    #expect(LostAcknowledgementTransport.requests.withLock { $0 } == [
+        "GET \(job.id)", "POST \(job.id)", "GET \(job.id)", "HEAD \(job.id).png"
+    ])
+    #expect(board.changeCount == version)
+    #expect(board.string(forType: .string) == "newer")
+    #expect(try store.all().map(\.id) == [blocked.id])
+    let link = "https://mock.invalid/\(job.id).png"
+    #expect(model.recentLinks == [link])
+    let switched = UploadModel(pendingUploads: store, api: MediaAPI(uploadToken: { "other" }))
+    switched.restoreRecoveredLinks()
+    #expect(switched.recentLinks.isEmpty)
+    let relaunched = UploadModel(pendingUploads: store, api: api)
+    relaunched.restoreRecoveredLinks()
+    #expect(relaunched.recentLinks == [link])
 }

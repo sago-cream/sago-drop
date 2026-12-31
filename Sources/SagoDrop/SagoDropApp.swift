@@ -621,9 +621,10 @@ final class UploadModel {
                     // The clipboard may have changed while the app was closed.
                     let explicit = userInitiated || selectedNow.contains(upload.id)
                     // The current pasteboard owner can add data without changing changeCount.
-                    let copyToEmpty = initiallyEmpty && approved.count == 1
-                        && pasteboard.types?.isEmpty == true && pasteboard.changeCount == clipboardVersion
-                    if explicit || copyToEmpty {
+                    let filledWhileWaiting = initiallyEmpty && !didCopy && pasteboard.types?.isEmpty != true
+                    let copyRequested = explicit || (initiallyEmpty && approved.count == 1)
+                    let shouldCopy = copyRequested && !filledWhileWaiting && pasteboard.changeCount == clipboardVersion
+                    if shouldCopy {
                         try copyCompletedLink(result.url, version: &clipboardVersion)
                         didCopy = true
                         remember(result)
@@ -632,7 +633,7 @@ final class UploadModel {
                         try saveRecoveredLink(result.url, scope: scope)
                     }
                     try pendingUploads.remove(upload)
-                    if explicit || copyToEmpty {
+                    if shouldCopy {
                         report("Copied \(upload.filename)")
                     } else {
                         report("Recovered \(upload.filename). Choose Copy in Recent Uploads to copy its link.")
