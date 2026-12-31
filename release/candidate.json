@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.12.0",
-  "previousVersion": "0.11.1",
-  "changesThroughSha": "931555be4da2b318be3704e12f9c2d3b0c75a134"
+  "version": "0.12.1",
+  "previousVersion": "0.12.0",
+  "changesThroughSha": "f9d8253e25bce796dfce3ad8ff954c7db74f5538"
 }
